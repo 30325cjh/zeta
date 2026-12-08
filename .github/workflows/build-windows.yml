@@ -1,0 +1,73 @@
+name: Build Windows Portable
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'main.py'
+      - 'requirements.txt'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Download Android command line tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = Join-Path $env:GITHUB_WORKSPACE 'runtime/android-sdk'
+          New-Item -ItemType Directory -Force -Path "$sdk/cmdline-tools" | Out-Null
+          $zip = Join-Path $env:TEMP 'cmdline-tools.zip'
+          Invoke-WebRequest 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip' -OutFile $zip
+          Expand-Archive $zip -DestinationPath "$sdk/cmdline-tools" -Force
+          New-Item -ItemType Directory -Force -Path "$sdk/cmdline-tools/latest" | Out-Null
+          Move-Item "$sdk/cmdline-tools/cmdline-tools/*" "$sdk/cmdline-tools/latest/"
+          Remove-Item "$sdk/cmdline-tools/cmdline-tools" -Recurse -Force
+          "ANDROID_HOME=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ANDROID_SDK_ROOT=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$sdk/cmdline-tools/latest/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "$sdk/platform-tools" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Install Android emulator and system image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdkmanager = "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat"
+          1..8 | ForEach-Object { 'y' } | & $sdkmanager --sdk_root="$env:ANDROID_HOME" --licenses
+          if ($LASTEXITCODE -ne 0) { throw 'Android SDK license acceptance failed' }
+          & $sdkmanager --sdk_root="$env:ANDROID_HOME" 'platform-tools' 'emulator' 'platforms;android-35' 'build-tools;35.0.0' 'system-images;android-35;google_apis;x86_64'
+          if ($LASTEXITCODE -ne 0) { throw 'Android SDK package installation failed' }
+      - name: Build GUI executable
+        run: pyinstaller --noconfirm --clean --windowed --name "APK Value Editor" main.py
+      - name: Assemble portable folder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'dist/APK Value Editor'
+          New-Item -ItemType Directory -Force -Path "$out/runtime" | Out-Null
+          Copy-Item 'runtime/android-sdk' "$out/runtime/android-sdk" -Recurse
+          Copy-Item README.md "$out/README.md"
+          Compress-Archive -Path "$out/*" -DestinationPath 'APK-Value-Editor-Windows.zip' -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: APK-Value-Editor-Windows
+          path: APK-Value-Editor-Windows.zip
+          if-no-files-found: error
+          retention-days: 14
