@@ -62,7 +62,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $out = 'dist/APK Value Editor'
           New-Item -ItemType Directory -Force -Path "$out/runtime" | Out-Null
-          Copy-Item 'runtime/android-sdk' "$out/runtime/android-sdk" -Recurse\n          Copy-Item $env:JAVA_HOME_17_X64 "$out/runtime/jre" -Recurse
+          Copy-Item 'runtime/android-sdk' "$out/runtime/android-sdk" -Recurse
+          Copy-Item $env:JAVA_HOME_17_X64 "$out/runtime/jre" -Recurse
           Copy-Item README.md "$out/README.md"
           Compress-Archive -Path "$out/*" -DestinationPath 'APK-Value-Editor-Windows.zip' -Force
       - uses: actions/upload-artifact@v4
