@@ -7,11 +7,11 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QDialog, QFormLayout, QDialogButtonBox, QSplitter)
 
 APP = "APK Value Editor"
-ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 SDK = ROOT / "runtime" / "android-sdk"
 ADB = SDK / "platform-tools" / ("adb.exe" if os.name == "nt" else "adb")
 EMULATOR = SDK / "emulator" / ("emulator.exe" if os.name == "nt" else "emulator")
-AVDMANAGER = SDK / "cmdline-tools" / "latest" / "bin" / ("avdmanager.bat" if os.name == "nt" else "avdmanager")
+AVDMANAGER = SDK / "cmdline-tools" / "latest" / "bin" / ("avdmanager.bat" if os.name == "nt" else "avdmanager")\nJRE = ROOT / "runtime" / "jre"
 IMAGE = "system-images;android-35;google_apis;x86_64"
 AVD = "APKValueEditor"
 
@@ -107,10 +107,10 @@ class MainWindow(QMainWindow):
         if not ADB.exists() or not EMULATOR.exists():
             QMessageBox.warning(self,"런타임 없음","이 배포본에 Android Emulator 런타임이 포함되지 않았습니다. GitHub Actions에서 만든 Portable ZIP을 사용하세요."); return
         try:
-            env=os.environ.copy(); env["ANDROID_HOME"]=str(SDK); env["ANDROID_SDK_ROOT"]=str(SDK)
+            env=os.environ.copy(); env["ANDROID_HOME"]=str(SDK); env["ANDROID_SDK_ROOT"]=str(SDK)\n            if JRE.exists(): env["JAVA_HOME"]=str(JRE); env["PATH"]=str(JRE/"bin")+os.pathsep+env.get("PATH","")
             if not self.avd_ready:
                 if not AVDMANAGER.exists(): raise RuntimeError("avdmanager를 찾을 수 없습니다.")
-                cmd=[str(AVDMANAGER),"-s","-n",AVD,"-k",IMAGE,"-d","pixel_6"]
+                cmd=([ "cmd.exe", "/c", str(AVDMANAGER), "-s", "-n", AVD, "-k", IMAGE, "-d", "pixel_6"] if os.name=="nt" else [str(AVDMANAGER),"-s","-n",AVD,"-k",IMAGE,"-d","pixel_6"])
                 p=subprocess.run(cmd,input="no\n",capture_output=True,text=True,timeout=90,env=env,
                                  creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
                 if p.returncode not in (0,): raise RuntimeError((p.stderr or p.stdout)[-1200:])
