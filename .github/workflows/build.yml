@@ -1,0 +1,27 @@
+name: Build World Finder Map
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.8.0'
+      - name: Extract project
+        run: unzip -q WorldFinderMap-26.4-Fabric-source.zip -d project
+      - name: Build mod
+        working-directory: project/WorldFinderMap
+        run: gradle clean build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: world-finder-map-26.4
+          path: project/WorldFinderMap/build/libs/*.jar
+          if-no-files-found: error
