@@ -54,6 +54,15 @@ jobs:
               text = text.replace(old, new, 1)
           props.write_text(text, encoding="utf-8")
 
+          wrapper = Path("gradle/wrapper/gradle-wrapper.properties")
+          text = wrapper.read_text(encoding="utf-8")
+          if "gradle-9.6.0-bin.zip" not in text:
+              raise SystemExit("Expected Gradle 9.6 wrapper URL not found")
+          wrapper.write_text(
+              text.replace("gradle-9.6.0-bin.zip", "gradle-9.8.0-bin.zip", 1),
+              encoding="utf-8"
+          )
+
           metadata = Path("src/main/resources/fabric.mod.json")
           text = metadata.read_text(encoding="utf-8")
           if '">=26.3 <26.4"' not in text:
