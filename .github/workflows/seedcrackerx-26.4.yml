@@ -31,7 +31,7 @@ jobs:
           cache: gradle
           cache-dependency-path: upstream/gradle/wrapper/gradle-wrapper.properties
 
-      - name: Port upstream build metadata to 26.4
+      - name: Port upstream source and build metadata to 26.4
         working-directory: upstream
         shell: bash
         run: |
@@ -69,6 +69,130 @@ jobs:
               raise SystemExit("Expected Minecraft dependency range not found")
           text = text.replace('">=26.3 <26.4"', '">=26.4 <26.5"', 1)
           metadata.write_text(text, encoding="utf-8")
+
+          # 26.4 no longer sends the old hashed-seed field in CommonPlayerSpawnInfo.
+          # A zero marker deliberately selects the normal biome-data cracking path.
+          packet = Path("src/main/java/kaptainwutax/seedcrackerX/mixin/ClientPacketListenerMixin.java")
+          text = packet.read_text(encoding="utf-8")
+          if text.count("packet.commonPlayerSpawnInfo().seed()") != 2:
+              raise SystemExit("Expected two old spawn-info seed reads")
+          text = text.replace("packet.commonPlayerSpawnInfo().seed()", "0L")
+          packet.write_text(text, encoding="utf-8")
+
+          # 26.4's biome API accepts block coordinates rather than the old quart coordinates.
+          files = list(Path("src/main/java").rglob("*.java"))
+          low_old = "this.world.getNoiseBiome((this.chunkPos.x() << 2) + 2, 0, (this.chunkPos.z() << 2) + 2)"
+          low_new = "this.world.getBiome(((this.chunkPos.x() << 2) + 2) * 4, 0, ((this.chunkPos.z() << 2) + 2) * 4)"
+          high_old = "this.world.getNoiseBiome((this.chunkPos.x() << 2) + 2, 64, (this.chunkPos.z() << 2) + 2)"
+          high_new = "this.world.getBiome(((this.chunkPos.x() << 2) + 2) * 4, 256, ((this.chunkPos.z() << 2) + 2) * 4)"
+          low_count = high_count = 0
+          for path in files:
+              text = path.read_text(encoding="utf-8")
+              low_count += text.count(low_old)
+              high_count += text.count(high_old)
+              text = text.replace(low_old, low_new).replace(high_old, high_new)
+              if "getNoiseBiome(" in text:
+                  if path.name == "BiomeFinder.java":
+                      old = "this.world.getNoiseBiome(blockPos.getX() >> 2, 0, blockPos.getZ() >> 2)"
+                      new = "this.world.getBiome(blockPos.getX(), 0, blockPos.getZ())"
+                      if old not in text:
+                          raise SystemExit("Expected BiomeFinder noise-biome call not found")
+                      text = text.replace(old, new, 1)
+                  else:
+                      raise SystemExit(f"Unported getNoiseBiome call remains in {path}")
+              path.write_text(text, encoding="utf-8")
+          if (low_count, high_count) != (3, 9):
+              raise SystemExit(f"Unexpected old biome call counts: low={low_count}, high={high_count}")
+
+          # The 26.4 render extraction API is different. Keep structure finding enabled,
+          # but temporarily omit only the decorative world-space outline renderer.
+          queue = Path("src/main/java/kaptainwutax/seedcrackerX/finder/FinderQueue.java")
+          text = queue.read_text(encoding="utf-8")
+          for line in [
+              "import com.mojang.blaze3d.vertex.PoseStack;\n",
+              "import kaptainwutax.seedcrackerX.render.Cuboid;\n",
+              "import net.fabricmc.fabric.api.client.rendering.v1.RenderStateDataKey;\n",
+              "import net.minecraft.client.Camera;\n",
+              "import net.minecraft.client.renderer.SubmitNodeCollector;\n",
+              "import net.minecraft.client.renderer.state.level.LevelRenderState;\n",
+              "import java.util.Collections;\n",
+              "import java.util.HashSet;\n",
+              "import java.util.Set;\n",
+          ]:
+              text = text.replace(line, "")
+          old_register = """    public static void registerEvents() {
+          LevelRenderEvents.END_EXTRACTION.register(levelExtractionContext -> FinderQueue.get().extractCuboids(levelExtractionContext.levelState(), levelExtractionContext.camera()));
+          LevelRenderEvents.END_MAIN.register(levelRenderContext -> FinderQueue.get().renderCuboids(levelRenderContext.submitNodeCollector(), levelRenderContext.poseStack(), levelRenderContext.levelState()));
+      }"""
+          if old_register not in text:
+              raise SystemExit("Expected old FinderQueue render event registration not found")
+          text = text.replace(old_register, "    public static void registerEvents() { }")
+          key = "    private static final RenderStateDataKey<Set<Cuboid>> CUBOID_SET_KEY = RenderStateDataKey.create(() -> \"SeedCrackerX cuboid set\");\n\n"
+          if key not in text:
+              raise SystemExit("Expected FinderQueue render-state key not found")
+          text = text.replace(key, "")
+          start = text.find("    private void extractCuboids(")
+          end = text.find("    public List<Finder.Type>", start)
+          if start < 0 or end < 0:
+              raise SystemExit("Could not isolate FinderQueue rendering methods")
+          text = text[:start] + text[end:]
+          queue.write_text(text, encoding="utf-8")
+
+          cuboid = Path("src/main/java/kaptainwutax/seedcrackerX/render/Cuboid.java")
+          text = cuboid.read_text(encoding="utf-8")
+          for line in [
+              "import com.mojang.blaze3d.vertex.PoseStack;\n",
+              "import net.minecraft.client.renderer.SubmitNodeCollector;\n",
+              "import net.minecraft.world.phys.shapes.Shapes;\n",
+              "import net.minecraft.world.phys.shapes.VoxelShape;\n",
+          ]:
+              text = text.replace(line, "")
+          start = text.find("    public void render(")
+          if start < 0:
+              raise SystemExit("Expected Cuboid render method not found")
+          text = text[:start] + text[text.rfind("}", 0, len(text)):]
+          cuboid.write_text(text, encoding="utf-8")
+
+          client_level = Path("src/main/java/kaptainwutax/seedcrackerX/mixin/ClientLevelMixin.java")
+          client_level.write_text("""package kaptainwutax.seedcrackerX.mixin;
+
+          import kaptainwutax.seedcrackerX.SeedCracker;
+          import kaptainwutax.seedcrackerX.config.StructureSave;
+          import net.minecraft.client.multiplayer.ClientLevel;
+          import net.minecraft.core.Holder;
+          import net.minecraft.core.RegistryAccess;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.resources.ResourceKey;
+          import net.minecraft.world.level.Level;
+          import net.minecraft.world.level.dimension.DimensionType;
+          import net.minecraft.world.level.storage.WritableLevelData;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+          @Mixin(ClientLevel.class)
+          public abstract class ClientLevelMixin extends Level {
+
+              protected ClientLevelMixin(WritableLevelData properties, ResourceKey<Level> registryRef,
+                                         RegistryAccess registryManager, Holder<DimensionType> dimensionEntry,
+                                         boolean isClient, int maxChainedNeighborUpdates) {
+                  super(properties, registryRef, registryManager, dimensionEntry, isClient, maxChainedNeighborUpdates);
+              }
+
+              @Inject(method = "disconnect", at = @At("HEAD"))
+              private void disconnect(Component reason, CallbackInfo ci) {
+                  StructureSave.saveStructures(SeedCracker.get().getDataStorage().baseSeedData);
+                  SeedCracker.get().reset();
+              }
+          }
+          """.replace("          ", ""))
+
+          # Ensure no removed API calls remain after the port.
+          for path in Path("src/main/java").rglob("*.java"):
+              text = path.read_text(encoding="utf-8")
+              if "getNoiseBiome(" in text or "commonPlayerSpawnInfo().seed()" in text:
+                  raise SystemExit(f"Removed 26.3 API remains in {path}")
           PY
 
       - name: Build
