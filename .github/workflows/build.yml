@@ -17,6 +17,9 @@ jobs:
           gradle-version: '9.8.0'
       - name: Extract project
         run: mkdir project && tar -xzf WorldFinderMap-26.4-Fabric-source.tar.gz -C project
+      - name: Apply Minecraft 26.1+ Loom dependency configuration
+        working-directory: project
+        run: sed -i 's/modImplementation/implementation/g; s/modCompileOnly/compileOnly/g' build.gradle
       - name: Build mod
         working-directory: project
         run: gradle clean build
