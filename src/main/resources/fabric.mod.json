@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "worldfindermap",
+  "version": "${version}",
+  "name": "World Seed Viewer",
+  "description": "Displays the exact singleplayer world seed; remote server seeds are unavailable unless disclosed by the server.",
+  "authors": ["World Seed Viewer"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.worldfindermap.client.WorldFinderMapClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": ">=26.4",
+    "java": ">=25",
+    "fabric-api": ">=0.169.3+26.4"
+  }
+}
