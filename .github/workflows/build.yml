@@ -20,6 +20,49 @@ jobs:
       - name: Apply Minecraft 26.1+ Loom dependency configuration
         working-directory: project
         run: sed -i 's/modImplementation/implementation/g; s/modCompileOnly/compileOnly/g' build.gradle
+      - name: Patch 26.4 client API names
+        working-directory: project
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          scanner = Path("src/main/java/com/worldfindermap/client/WorldScanner.java")
+          source = scanner.read_text(encoding="utf-8")
+          source = source.replace("level.getMinBuildHeight()", "level.dimensionType().minY()")
+          source = re.sub(
+              r"\.map\(\s*key\s*->\s*key\.location\(\)\.toString\(\)\s*\)",
+              ".map(WorldScanner::resourceKeyId)",
+              source
+          )
+          if "resourceKeyId(" not in source:
+              marker = "    private static String chunkKey(ChunkPos pos) {"
+              helper = """    private static String resourceKeyId(Object key) {
+                  String value = String.valueOf(key);
+                  int separator = value.lastIndexOf(" / ");
+                  if (separator >= 0 && value.endsWith("]")) {
+                      return value.substring(separator + 3, value.length() - 1);
+                  }
+                  return value;
+              }
+
+          """
+              if marker not in source:
+                  raise SystemExit("Could not locate insertion point in WorldScanner.java")
+              source = source.replace(marker, helper + marker)
+          scanner.write_text(source, encoding="utf-8")
+
+          screen = Path("src/main/java/com/worldfindermap/client/FinderMapScreen.java")
+          source = screen.read_text(encoding="utf-8")
+          source = source.replace("button.visible = true;", "button.setVisible(true);")
+          source = source.replace("button.visible = false;", "button.setVisible(false);")
+          source = re.sub(
+              r"\n\s*@Override\s+public boolean shouldPause\(\)\s*\{\s*return false;\s*\}\s*",
+              "\n",
+              source
+          )
+          screen.write_text(source, encoding="utf-8")
+          PY
       - name: Build mod
         working-directory: project
         run: gradle clean build
