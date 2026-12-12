@@ -16,12 +16,12 @@ jobs:
         with:
           gradle-version: '9.8.0'
       - name: Extract project
-        run: unzip -q WorldFinderMap-26.4-Fabric-source.zip -d project
+        run: mkdir project && tar -xzf WorldFinderMap-26.4-Fabric-source.tar.gz -C project
       - name: Build mod
-        working-directory: project/WorldFinderMap
+        working-directory: project
         run: gradle clean build
       - uses: actions/upload-artifact@v4
         with:
           name: world-finder-map-26.4
-          path: project/WorldFinderMap/build/libs/*.jar
+          path: project/build/libs/*.jar
           if-no-files-found: error
