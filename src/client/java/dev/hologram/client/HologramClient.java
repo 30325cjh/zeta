@@ -7,12 +7,15 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import net.fabricmc.fabric.api.client.renderer.v1.render.ChunkSectionLayerHelper;
+import net.fabricmc.fabric.api.client.renderer.v1.render.FabricOrderedSubmitNodeCollector;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -24,6 +27,9 @@ import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -54,6 +60,10 @@ public final class HologramClient implements ClientModInitializer {
     private static KeyMapping moveRight;
     private static KeyMapping moveForward;
     private static KeyMapping moveBack;
+    private static KeyMapping moveUp;
+    private static KeyMapping moveDown;
+    private static KeyMapping rotateLeft;
+    private static KeyMapping rotateRight;
 
     private static boolean selectionMode;
     private static boolean hologramEnabled;
@@ -79,6 +89,10 @@ public final class HologramClient implements ClientModInitializer {
         moveRight = registerKey("key.hologram.move_right", InputConstants.KEY_RIGHT);
         moveForward = registerKey("key.hologram.move_forward", InputConstants.KEY_UP);
         moveBack = registerKey("key.hologram.move_back", InputConstants.KEY_DOWN);
+        moveUp = registerKey("key.hologram.move_up", InputConstants.KEY_PAGE_UP);
+        moveDown = registerKey("key.hologram.move_down", InputConstants.KEY_PAGE_DOWN);
+        rotateLeft = registerKey("key.hologram.rotate_left", InputConstants.KEY_COMMA);
+        rotateRight = registerKey("key.hologram.rotate_right", InputConstants.KEY_PERIOD);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openMenu.consumeClick()) {
@@ -92,24 +106,15 @@ public final class HologramClient implements ClientModInitializer {
             }
             if (client.gui.screen() != null) return;
 
-            boolean shift = client.options.keyShift.isDown();
             if (hologramEnabled) {
-                if (moveLeft.consumeClick()) {
-                    if (shift) rotation = (rotation + 3) & 3;
-                    else originX--;
-                }
-                if (moveRight.consumeClick()) {
-                    if (shift) rotation = (rotation + 1) & 3;
-                    else originX++;
-                }
-                if (moveForward.consumeClick()) {
-                    if (shift) originY++;
-                    else originZ--;
-                }
-                if (moveBack.consumeClick()) {
-                    if (shift) originY--;
-                    else originZ++;
-                }
+                if (moveLeft.consumeClick()) originX--;
+                if (moveRight.consumeClick()) originX++;
+                if (moveForward.consumeClick()) originZ--;
+                if (moveBack.consumeClick()) originZ++;
+                if (moveUp.consumeClick()) originY++;
+                if (moveDown.consumeClick()) originY--;
+                if (rotateLeft.consumeClick()) rotation = (rotation + 3) & 3;
+                if (rotateRight.consumeClick()) rotation = (rotation + 1) & 3;
             }
         });
 
@@ -164,19 +169,48 @@ public final class HologramClient implements ClientModInitializer {
                     }
                 });
 
+        LevelRenderEvents.COLLECT_SUBMITS.register(context -> {
+            Minecraft client = Minecraft.getInstance();
+            if (!hologramEnabled || client.level == null || ghostCells.isEmpty()) return;
+            FabricOrderedSubmitNodeCollector collector =
+                    (FabricOrderedSubmitNodeCollector) context.submitNodeCollector();
+            var poseStack = context.poseStack();
+            Vec3 camera = client.gameRenderer.getMainCamera().getPosition();
+            int rendered = 0;
+            for (GhostCell cell : ghostCells) {
+                BlockPos target = transformedPos(cell);
+                BlockState expected = transformedState(cell);
+                if (expected.isAir() || expected.getRenderShape() != RenderShape.MODEL) continue;
+                List<BlockStateModelPart> parts = new ArrayList<>();
+                client.getBlockRenderer().getBlockModel(expected)
+                        .collectParts(RandomSource.create(expected.getSeed(target)), parts);
+                if (!parts.isEmpty()) {
+                    boolean matches = client.level.getBlockState(target).equals(expected);
+                    int outline = matches ? 0xFF26C6FF : 0xFFFF4545;
+                    poseStack.pushPose();
+                    poseStack.translate(target.getX() - camera.x, target.getY() - camera.y,
+                            target.getZ() - camera.z);
+                    collector.submitBlockModel(poseStack,
+                            ChunkSectionLayerHelper::getMovingBlockRenderType,
+                            true, parts, null, new int[0], 0x00F000F0, 0, outline);
+                    poseStack.popPose();
+                }
+                if (++rendered >= MAX_GHOSTS_RENDERED) break;
+            }
+        });
+
+        // Air cells and non-model blocks stay visible as lightweight boxes.
         LevelRenderEvents.BEFORE_GIZMOS.register(context -> {
             Minecraft client = Minecraft.getInstance();
             if (!hologramEnabled || client.level == null || ghostCells.isEmpty()) return;
             int rendered = 0;
             for (GhostCell cell : ghostCells) {
+                if (!cell.state().isAir() && cell.state().getRenderShape() == RenderShape.MODEL) continue;
                 BlockPos target = transformedPos(cell);
                 BlockState expected = transformedState(cell);
-                BlockState actual = client.level.getBlockState(target);
-                boolean matches = actual.equals(expected);
+                boolean matches = client.level.getBlockState(target).equals(expected);
                 int edge = matches ? 0xFF26C6FF : 0xFFFF4545;
-                int fill = matches
-                        ? (cell.state().isAir() ? 0x1426C6FF : 0x4426C6FF)
-                        : 0x44FF4545;
+                int fill = matches ? 0x1426C6FF : 0x44FF4545;
                 Gizmos.cuboid(new AABB(target.getX(), target.getY(), target.getZ(),
                         target.getX() + 1.0, target.getY() + 1.0, target.getZ() + 1.0),
                         new GizmoStyle(edge, 1.5F, fill)).setAlwaysOnTop();
@@ -333,8 +367,13 @@ public final class HologramClient implements ClientModInitializer {
         for (int y = minY; y <= maxY; y++) {
             for (int z = minZ; z <= maxZ; z++) {
                 for (int x = minX; x <= maxX; x++) {
-                    BlockState state = client.level.getBlockState(new BlockPos(x, y, z));
-                    data.cells.add(new Cell(x - minX, y - minY, z - minZ, BlockStateParser.serialize(state)));
+                    BlockPos worldPos = new BlockPos(x, y, z);
+                    BlockState state = client.level.getBlockState(worldPos);
+                    BlockEntity blockEntity = client.level.getBlockEntity(worldPos);
+                    String blockEntityData = blockEntity == null ? null
+                            : blockEntity.saveWithFullMetadata(client.level.registryAccess()).toString();
+                    data.cells.add(new Cell(x - minX, y - minY, z - minZ,
+                            BlockStateParser.serialize(state), blockEntityData));
                 }
             }
         }
@@ -443,6 +482,19 @@ public final class HologramClient implements ClientModInitializer {
         if (client.gameMode != null) {
             client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, placementHit);
         }
+        String savedData = hit.cell().blockEntityData();
+        if (savedData != null && !savedData.isBlank()) {
+            if (player.hasPermissions(2) && client.getConnection() != null) {
+                String command = "data merge block " + target.getX() + " " + target.getY() + " "
+                        + target.getZ() + " " + savedData;
+                client.getConnection().sendCommand(command);
+                status = "블록 엔티티 데이터 복원 명령을 전송했습니다.";
+            } else {
+                notice = "블록 엔티티 데이터 복원에는 명령어 권한이 필요합니다.";
+                noticeTicks = 100;
+                status = "블록은 설치했지만 내용물 등의 데이터는 권한이 없어 복원하지 못했습니다.";
+            }
+        }
         return InteractionResult.CONSUME;
     }
 
@@ -453,7 +505,7 @@ public final class HologramClient implements ClientModInitializer {
             try {
                 BlockState state = BlockStateParser.parseForBlock(
                         client.level.registryAccess().lookupOrThrow(Registries.BLOCK), cell.state, false).blockState();
-                ghostCells.add(new GhostCell(cell.x, cell.y, cell.z, state));
+                ghostCells.add(new GhostCell(cell.x, cell.y, cell.z, state, cell.blockEntityData));
             } catch (Exception ignored) {
             }
         }
@@ -500,7 +552,7 @@ public final class HologramClient implements ClientModInitializer {
         }
     }
 
-    private record GhostCell(int x, int y, int z, BlockState state) {}
+    private record GhostCell(int x, int y, int z, BlockState state, String blockEntityData) {}
     private record GhostHit(GhostCell cell, BlockPos target, Vec3 hit) {}
 
     private static final class BlueprintData {
@@ -516,8 +568,10 @@ public final class HologramClient implements ClientModInitializer {
         int y;
         int z;
         String state;
-        Cell(int x, int y, int z, String state) {
+        String blockEntityData;
+        Cell(int x, int y, int z, String state, String blockEntityData) {
             this.x = x; this.y = y; this.z = z; this.state = state;
+            this.blockEntityData = blockEntityData;
         }
     }
 }

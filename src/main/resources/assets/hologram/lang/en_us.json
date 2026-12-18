@@ -1,8 +1,12 @@
 {
   "key.hologram.open": "Open Hologram Mod",
-  "key.hologram.move_left": "Move hologram X- / rotate",
-  "key.hologram.move_right": "Move hologram X+ / rotate",
-  "key.hologram.move_forward": "Move hologram Z- / Y+",
-  "key.hologram.move_back": "Move hologram Z+ / Y-",
+  "key.hologram.move_left": "Move hologram X-",
+  "key.hologram.move_right": "Move hologram X+",
+  "key.hologram.move_forward": "Move hologram Z-",
+  "key.hologram.move_back": "Move hologram Z+",
+  "key.hologram.move_up": "Move hologram Y+",
+  "key.hologram.move_down": "Move hologram Y-",
+  "key.hologram.rotate_left": "Rotate hologram 90 degrees left",
+  "key.hologram.rotate_right": "Rotate hologram 90 degrees right",
   "screen.hologram.title": "Hologram Mod"
 }

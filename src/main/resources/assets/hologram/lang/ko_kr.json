@@ -1,8 +1,12 @@
 {
   "key.hologram.open": "홀로그램 모드 창 열기",
-  "key.hologram.move_left": "홀로그램 X- / 회전",
-  "key.hologram.move_right": "홀로그램 X+ / 회전",
-  "key.hologram.move_forward": "홀로그램 Z- / Y+",
-  "key.hologram.move_back": "홀로그램 Z+ / Y-",
+  "key.hologram.move_left": "홀로그램 X- 이동",
+  "key.hologram.move_right": "홀로그램 X+ 이동",
+  "key.hologram.move_forward": "홀로그램 Z- 이동",
+  "key.hologram.move_back": "홀로그램 Z+ 이동",
+  "key.hologram.move_up": "홀로그램 Y+ 이동",
+  "key.hologram.move_down": "홀로그램 Y- 이동",
+  "key.hologram.rotate_left": "홀로그램 90° 왼쪽 회전",
+  "key.hologram.rotate_right": "홀로그램 90° 오른쪽 회전",
   "screen.hologram.title": "홀로그램 모드"
 }
