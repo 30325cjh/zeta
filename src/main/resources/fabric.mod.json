@@ -1,21 +1,18 @@
 {
   "schemaVersion": 1,
-  "id": "worldfindermap",
+  "id": "hologram",
   "version": "${version}",
-  "name": "World Seed Viewer",
-  "description": "Displays the exact singleplayer world seed; remote server seeds are unavailable unless disclosed by the server.",
-  "authors": ["World Seed Viewer"],
-  "license": "MIT",
+  "name": "Hologram Mod",
+  "description": "Client-side hologram building preview and block counting tools.",
+  "authors": ["30325cjh"],
   "environment": "client",
   "entrypoints": {
-    "client": [
-      "com.worldfindermap.client.WorldFinderMapClient"
-    ]
+    "client": ["dev.hologram.client.HologramClient"]
   },
   "depends": {
     "fabricloader": ">=0.20.1",
-    "minecraft": ">=26.4",
+    "minecraft": ">=26.4 <26.5",
     "java": ">=25",
-    "fabric-api": ">=0.169.3+26.4"
+    "fabric-api": "*"
   }
 }

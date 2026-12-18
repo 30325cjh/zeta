@@ -1,8 +1,10 @@
-name: Build World Seed Viewer
+name: Build Hologram Mod
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,10 +17,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.8.0'
-      - name: Build mod
-        run: gradle clean build
-      - uses: actions/upload-artifact@v4
+      - name: Build
+        run: gradle --no-daemon build
+      - name: Upload mod JAR
+        uses: actions/upload-artifact@v4
         with:
-          name: world-seed-viewer-26.4
-          path: build/libs/world-seed-viewer-1.2.0+26.4.jar
+          name: hologram-mod-26.4
+          path: build/libs/*.jar
           if-no-files-found: error
