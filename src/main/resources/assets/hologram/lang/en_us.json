@@ -1,5 +1,8 @@
 {
-  "key.hologram.open": "Open Hologram Menu",
-  "screen.hologram.title": "Hologram",
-  "screen.hologram.coming_soon": "Building tools are being implemented."
+  "key.hologram.open": "Open Hologram Mod",
+  "key.hologram.move_left": "Move hologram X- / rotate",
+  "key.hologram.move_right": "Move hologram X+ / rotate",
+  "key.hologram.move_forward": "Move hologram Z- / Y+",
+  "key.hologram.move_back": "Move hologram Z+ / Y-",
+  "screen.hologram.title": "Hologram Mod"
 }
