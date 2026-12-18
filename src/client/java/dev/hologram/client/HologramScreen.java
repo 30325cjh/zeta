@@ -78,8 +78,8 @@ public final class HologramScreen extends Screen {
     }
 
     private int pageSize() {
-        int availableHeight = this.height - 166;
-        return Math.max(1, Math.min(MAX_PAGE_SIZE, availableHeight / 12));
+        int lastListY = this.height - 45;
+        return Math.max(1, Math.min(MAX_PAGE_SIZE, (lastListY - 146) / 12 + 1));
     }
 
     private int maxPage() {
@@ -97,16 +97,16 @@ public final class HologramScreen extends Screen {
                 "막대기: 블록 우클릭 → 첫 점 / 좌클릭 → 둘째 점 / 빈 곳 우클릭 → 저장",
                 this.width / 2, 39, 0xFFCCCCCC);
 
-        graphics.text(this.font, "블록 종류: " + rows.size(), this.width / 2 - 154, 116, 0xFFFFFFFF);
+        graphics.text(this.font, "블록 종류: " + rows.size(), this.width / 2 - 154, 130, 0xFFFFFFFF);
         graphics.text(this.font, "정렬: " + (quantitySort ? "수량순" : "이름순"),
-                this.width / 2 + 65, 116, 0xFFA8DFFF);
+                this.width / 2 + 65, 130, 0xFFA8DFFF);
         graphics.text(this.font, "페이지: " + (page + 1) + " / " + (maxPage() + 1),
                 this.width / 2 + 65, this.height - 51, 0xFFFFFFFF);
 
         int start = page * pageSize();
         for (int i = 0; i < pageSize() && start + i < rows.size(); i++) {
             HologramClient.BlockCount entry = rows.get(start + i);
-            int y = 132 + i * 12;
+            int y = 146 + i * 12;
             int available = HologramClient.getAvailableCount(entry.item());
             int inShulker = HologramClient.getShulkerCount(entry.item());
             int needed = entry.count();
@@ -118,14 +118,14 @@ public final class HologramScreen extends Screen {
 
         if (rows.isEmpty()) {
             graphics.centeredText(this.font, "저장된 설계도가 없습니다. 먼저 영역을 선택하세요.",
-                    this.width / 2, 150, 0xFFFFAA55);
+                    this.width / 2, 160, 0xFFFFAA55);
         }
 
         graphics.centeredText(this.font, HologramClient.getStatus(),
                 this.width / 2, this.height - 15, 0xFFBBBBBB);
 
         graphics.text(this.font, "방향키: X/Z 이동 · Shift+↑↓: Y 이동 · Shift+←→: 90° 회전",
-                this.width / 2 - 154, 103, 0xFFA8DFFF);
+                this.width / 2 - 154, 116, 0xFFA8DFFF);
     }
 
     @Override
