@@ -168,12 +168,13 @@ public final class HologramClient implements ClientModInitializer {
             if (!hologramEnabled || client.level == null || ghostCells.isEmpty()) return;
             int rendered = 0;
             for (GhostCell cell : ghostCells) {
-                if (cell.state().isAir()) continue;
                 BlockPos target = transformedPos(cell);
                 BlockState actual = client.level.getBlockState(target);
                 boolean matches = actual.equals(cell.state());
                 int edge = matches ? 0xFF26C6FF : 0xFFFF4545;
-                int fill = matches ? 0x4426C6FF : 0x44FF4545;
+                int fill = matches
+                        ? (cell.state().isAir() ? 0x1426C6FF : 0x4426C6FF)
+                        : 0x44FF4545;
                 Gizmos.cuboid(new AABB(target.getX(), target.getY(), target.getZ(),
                         target.getX() + 1.0, target.getY() + 1.0, target.getZ() + 1.0),
                         new GizmoStyle(edge, 1.5F, fill)).setAlwaysOnTop();
@@ -410,6 +411,13 @@ public final class HologramClient implements ClientModInitializer {
             if (inside > 0 && total > 0) {
                 notice = "셜커상자에 블록이 있습니다.";
                 noticeTicks = 100;
+                status = "셜커 상자 안의 블록은 직접 꺼내야 합니다.";
+                return InteractionResult.CONSUME;
+            }
+            if (total > 0) {
+                notice = "블록을 핫바에 놓아 주세요.";
+                noticeTicks = 100;
+                status = "블록이 인벤토리에 있지만 핫바에는 없습니다.";
                 return InteractionResult.CONSUME;
             }
             status = "필요한 블록이 인벤토리에 없습니다.";
