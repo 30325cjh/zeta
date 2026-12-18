@@ -18,7 +18,16 @@ jobs:
         with:
           gradle-version: '9.8.0'
       - name: Build
-        run: gradle --no-daemon build
+        run: |
+          set -o pipefail
+          gradle --no-daemon build --stacktrace --info 2>&1 | tee build.log
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hologram-build-log
+          path: build.log
+          if-no-files-found: warn
       - name: Upload mod JAR
         uses: actions/upload-artifact@v4
         with:
