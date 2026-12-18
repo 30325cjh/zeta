@@ -23,6 +23,7 @@ import net.minecraft.gizmos.Gizmos;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -169,8 +170,9 @@ public final class HologramClient implements ClientModInitializer {
             int rendered = 0;
             for (GhostCell cell : ghostCells) {
                 BlockPos target = transformedPos(cell);
+                BlockState expected = transformedState(cell);
                 BlockState actual = client.level.getBlockState(target);
-                boolean matches = actual.equals(cell.state());
+                boolean matches = actual.equals(expected);
                 int edge = matches ? 0xFF26C6FF : 0xFFFF4545;
                 int fill = matches
                         ? (cell.state().isAir() ? 0x1426C6FF : 0x4426C6FF)
@@ -369,6 +371,15 @@ public final class HologramClient implements ClientModInitializer {
             default -> { rx = x; rz = z; }
         }
         return new BlockPos(originX + rx, originY + cell.y(), originZ + rz);
+    }
+
+    private static BlockState transformedState(GhostCell cell) {
+        return switch (rotation & 3) {
+            case 1 -> cell.state().rotate(Rotation.CLOCKWISE_90);
+            case 2 -> cell.state().rotate(Rotation.CLOCKWISE_180);
+            case 3 -> cell.state().rotate(Rotation.COUNTERCLOCKWISE_90);
+            default -> cell.state();
+        };
     }
 
     private static GhostHit rayTraceGhost(LocalPlayer player) {
