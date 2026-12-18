@@ -57,7 +57,7 @@ public final class HologramScreen extends Screen {
         }).bounds(right, y + 46, 150, 20).build());
 
         addRenderableWidget(Button.builder(Component.literal("설명서"), button -> {
-            Minecraft.getInstance().setScreen(new HologramHelpScreen(this));
+            Minecraft.getInstance().setScreenAndShow(new HologramHelpScreen(this));
         }).bounds(left, y + 69, 150, 20).build());
 
         addRenderableWidget(Button.builder(Component.literal("이전 페이지"), button -> {
@@ -129,8 +129,6 @@ public final class HologramScreen extends Screen {
         graphics.centeredText(this.font, HologramClient.getStatus(),
                 this.width / 2, this.height - 15, 0xFFBBBBBB);
 
-        graphics.text(this.font, "방향키: X/Z 이동 · 별도 키로 Y 이동 및 90° 회전",
-                this.width / 2 - 154, 116, 0xFFA8DFFF);
     }
 
     @Override

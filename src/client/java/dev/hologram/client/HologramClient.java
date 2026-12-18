@@ -89,8 +89,8 @@ public final class HologramClient implements ClientModInitializer {
         moveRight = registerKey("key.hologram.move_right", InputConstants.KEY_RIGHT);
         moveForward = registerKey("key.hologram.move_forward", InputConstants.KEY_UP);
         moveBack = registerKey("key.hologram.move_back", InputConstants.KEY_DOWN);
-        moveUp = registerKey("key.hologram.move_up", InputConstants.KEY_PAGE_UP);
-        moveDown = registerKey("key.hologram.move_down", InputConstants.KEY_PAGE_DOWN);
+        moveUp = registerKey("key.hologram.move_up", InputConstants.KEY_U);
+        moveDown = registerKey("key.hologram.move_down", InputConstants.KEY_J);
         rotateLeft = registerKey("key.hologram.rotate_left", InputConstants.KEY_COMMA);
         rotateRight = registerKey("key.hologram.rotate_right", InputConstants.KEY_PERIOD);
 
@@ -175,7 +175,7 @@ public final class HologramClient implements ClientModInitializer {
             FabricOrderedSubmitNodeCollector collector =
                     (FabricOrderedSubmitNodeCollector) context.submitNodeCollector();
             var poseStack = context.poseStack();
-            Vec3 camera = client.gameRenderer.getMainCamera().getPosition();
+            Vec3 camera = client.gameRenderer.mainCamera().position();
             int rendered = 0;
             for (GhostCell cell : ghostCells) {
                 BlockPos target = transformedPos(cell);
@@ -484,15 +484,15 @@ public final class HologramClient implements ClientModInitializer {
         }
         String savedData = hit.cell().blockEntityData();
         if (savedData != null && !savedData.isBlank()) {
-            if (player.hasPermissions(2) && client.getConnection() != null) {
+            if (client.getConnection() != null) {
                 String command = "data merge block " + target.getX() + " " + target.getY() + " "
                         + target.getZ() + " " + savedData;
                 client.getConnection().sendCommand(command);
-                status = "블록 엔티티 데이터 복원 명령을 전송했습니다.";
+                status = "블록 엔티티 데이터 복원 명령을 전송했습니다. 서버 권한이 없으면 거부됩니다.";
             } else {
-                notice = "블록 엔티티 데이터 복원에는 명령어 권한이 필요합니다.";
+                notice = "블록 엔티티 데이터 복원에는 월드 명령어 권한이 필요합니다.";
                 noticeTicks = 100;
-                status = "블록은 설치했지만 내용물 등의 데이터는 권한이 없어 복원하지 못했습니다.";
+                status = "연결된 서버가 없어 블록 엔티티 데이터를 복원하지 못했습니다.";
             }
         }
         return InteractionResult.CONSUME;
