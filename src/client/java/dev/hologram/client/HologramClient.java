@@ -182,7 +182,7 @@ public final class HologramClient implements ClientModInitializer {
                 BlockState expected = transformedState(cell);
                 if (expected.isAir() || expected.getRenderShape() != RenderShape.MODEL) continue;
                 List<BlockStateModelPart> parts = new ArrayList<>();
-                client.getBlockRenderer().getBlockModel(expected)
+                client.getModelManager().getBlockStateModelSet().get(expected)
                         .collectParts(RandomSource.create(expected.getSeed(target)), parts);
                 if (!parts.isEmpty()) {
                     boolean matches = client.level.getBlockState(target).equals(expected);
