@@ -5,6 +5,7 @@ import com.google.gson.GsonBuilder;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.event.client.player.ClientHotbarScrollEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.fabricmc.fabric.api.client.renderer.v1.render.ChunkSectionLayerHelper;
@@ -60,8 +61,8 @@ import java.util.Set;
 
 public final class HologramClient implements ClientModInitializer {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final int MAX_CELLS = 50000;
-    private static final int MAX_GHOSTS_RENDERED = 3000;
+    private static final int MAX_CELLS = 250000;
+    private static final int MAX_GHOSTS_RENDERED = 10000;
 
     private static KeyMapping openMenu;
     private static KeyMapping moveLeft;
@@ -73,8 +74,6 @@ public final class HologramClient implements ClientModInitializer {
     private static KeyMapping rotateLeft;
     private static KeyMapping rotateRight;
     private static KeyMapping autoStopKey;
-    private static KeyMapping[] layerKeys;
-    private static KeyMapping showAllLayersKey;
 
     private static boolean selectionMode;
     private static boolean hologramEnabled;
@@ -132,16 +131,16 @@ public final class HologramClient implements ClientModInitializer {
         rotateLeft = registerKey("key.hologram.rotate_left", InputConstants.KEY_COMMA);
         rotateRight = registerKey("key.hologram.rotate_right", InputConstants.KEY_PERIOD);
         autoStopKey = registerKey("key.hologram.auto_stop", InputConstants.KEY_F6);
-        int[] numberKeys = {
-                InputConstants.KEY_1, InputConstants.KEY_2, InputConstants.KEY_3,
-                InputConstants.KEY_4, InputConstants.KEY_5, InputConstants.KEY_6,
-                InputConstants.KEY_7, InputConstants.KEY_8, InputConstants.KEY_9
-        };
-        layerKeys = new KeyMapping[numberKeys.length];
-        for (int i = 0; i < numberKeys.length; i++) {
-            layerKeys[i] = registerKey("key.hologram.layer_" + (i + 1), numberKeys[i]);
-        }
-        showAllLayersKey = registerKey("key.hologram.layer_all", InputConstants.KEY_0);
+        ClientHotbarScrollEvents.ALLOW.register((inventory, currentSlot, newSlot, xOffset, yOffset) -> {
+            Minecraft client = Minecraft.getInstance();
+            if (hologramEnabled && client.player != null && client.options.keyShift.isDown()
+                    && yOffset != 0.0) {
+                int steps = Math.max(1, Math.min(10, (int) Math.ceil(Math.abs(yOffset))));
+                scrollFloor(yOffset > 0.0 ? 1 : -1, steps);
+                return false;
+            }
+            return true;
+        });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openMenu.consumeClick()) {
@@ -209,24 +208,6 @@ public final class HologramClient implements ClientModInitializer {
 
             if (hologramEnabled) {
                 boolean shift = client.options.keyShift.isDown();
-                if (shift) {
-                    for (int i = 0; i < layerKeys.length; i++) {
-                        if (layerKeys[i].consumeClick()) {
-                            selectFloor(i);
-                        }
-                    }
-                    if (showAllLayersKey.consumeClick()) {
-                        selectedLayer = -1;
-                        status = "전체 층을 표시합니다.";
-                        notice = status;
-                        noticeColor = 0xFF80D8FF;
-                        noticeTicks = 70;
-                    }
-                } else {
-                    // Drain the custom mappings when pressed without Shift, leaving vanilla hotbar use intact.
-                    for (KeyMapping layerKey : layerKeys) layerKey.consumeClick();
-                    showAllLayersKey.consumeClick();
-                }
                 if (moveLeft.consumeClick()) {
                     if (shift) rotation = (rotation + 3) & 3;
                     else originX--;
@@ -332,8 +313,8 @@ public final class HologramClient implements ClientModInitializer {
                     if (hologramEnabled) {
                         int totalLayers = blueprint == null ? 0 : blueprint.height;
                         String floorText = selectedLayer < 0
-                                ? "층 보기: 전체 (" + totalLayers + "층) · Shift+1~9: 층 선택 · Shift+0: 전체"
-                                : "층 보기: " + (selectedLayer + 1) + " / " + totalLayers + "층";
+                                ? "층 보기: 전체 (" + totalLayers + "층) · Shift+휠: 층 전환"
+                                : "층 보기: " + (selectedLayer + 1) + " / " + totalLayers + "층 · Shift+휠";
                         graphics.centeredText(client.font, Component.literal(floorText),
                                 centerX, bottomY - 122, 0xFF80D8FF);
                     }
@@ -416,17 +397,20 @@ public final class HologramClient implements ClientModInitializer {
         return selectedLayer < 0 || cell.y() == selectedLayer;
     }
 
-    private static void selectFloor(int zeroBasedLayer) {
-        if (blueprint == null || blueprint.height <= zeroBasedLayer) {
-            int totalLayers = blueprint == null ? 0 : blueprint.height;
-            notice = "설계도에는 " + (zeroBasedLayer + 1) + "층이 없습니다. (총 " + totalLayers + "층)";
-            noticeColor = 0xFFFFAA55;
-            noticeTicks = 80;
-            status = notice;
-            return;
+    private static void scrollFloor(int direction, int steps) {
+        if (blueprint == null || blueprint.height <= 0) return;
+        int highestLayer = blueprint.height - 1;
+        for (int i = 0; i < steps; i++) {
+            if (selectedLayer < 0) {
+                selectedLayer = direction > 0 ? 0 : highestLayer;
+            } else if (direction > 0) {
+                selectedLayer = selectedLayer >= highestLayer ? -1 : selectedLayer + 1;
+            } else {
+                selectedLayer = selectedLayer <= 0 ? -1 : selectedLayer - 1;
+            }
         }
-        selectedLayer = zeroBasedLayer;
-        notice = "홀로그램 " + (zeroBasedLayer + 1) + "층 표시 중";
+        notice = selectedLayer < 0 ? "홀로그램 전체 층 표시 중"
+                : "홀로그램 " + (selectedLayer + 1) + "층 표시 중";
         noticeColor = 0xFF80D8FF;
         noticeTicks = 70;
         status = notice;
@@ -971,13 +955,7 @@ public final class HologramClient implements ClientModInitializer {
             status = "먼저 안전한 바닥에 내려선 뒤 시작하세요.";
             return;
         }
-        if (blueprint.dimension != null
-                && !blueprint.dimension.equals(client.level.dimension().identifier().toString())) {
-            status = "설계도를 저장한 차원에서만 자동설치할 수 있습니다.";
-            return;
-        }
-
-        autoBuildTasks.clear();
+remove source dimension restriction        autoBuildTasks.clear();
         for (GhostCell cell : ghostCells) {
             if (!cell.state().isAir()) {
                 BlockPos target = transformedPos(cell);
@@ -1114,12 +1092,24 @@ public final class HologramClient implements ClientModInitializer {
             GhostCell cell = autoBuildTasks.get(autoBuildIndex);
             BlockPos target = transformedPos(cell);
             BlockState expected = transformedState(cell);
-            if (client.level.getBlockState(target).equals(expected)) {
+            if (expected.isAir()) {
                 autoBuildIndex++;
                 autoPath = List.of();
                 autoPathIndex = 0;
                 autoPlaceRetries = 0;
                 continue;
+            }
+            BlockState currentAtTarget = client.level.getBlockState(target);
+            if (currentAtTarget.equals(expected)) {
+                autoBuildIndex++;
+                autoPath = List.of();
+                autoPathIndex = 0;
+                autoPlaceRetries = 0;
+                continue;
+            }
+            if (!currentAtTarget.isAir()) {
+                stopAutoBuild(client, "설치 위치에 이미 다른 블록이 있어 덮어쓰지 않고 중지했습니다.");
+                return;
             }
 
             Item required = expected.getBlock().asItem();
@@ -1272,6 +1262,114 @@ public final class HologramClient implements ClientModInitializer {
         }
     }
 
+    private static Path namedBlueprintsDirectory(Minecraft client) {
+        return client.gameDirectory.toPath().resolve("config").resolve("hologram-mod")
+                .resolve("blueprints");
+    }
+
+    private static String cleanBlueprintName(String rawName) {
+        if (rawName == null) return "";
+        String cleaned = rawName.trim()
+                .replaceAll("[\\\\/:*?\\\"<>|]", "_")
+                .replaceAll("[^\\p{L}\\p{N} _().-]", "_")
+                .replaceAll("\\s+", "_");
+        if (cleaned.length() > 48) cleaned = cleaned.substring(0, 48);
+        return cleaned.replaceAll("^[. ]+|[. ]+$", "");
+    }
+
+    private static Path namedBlueprintPath(Minecraft client, String rawName) {
+        String safeName = cleanBlueprintName(rawName);
+        if (safeName.isEmpty()) return null;
+        return namedBlueprintsDirectory(client).resolve(safeName + ".json");
+    }
+
+    public static List<String> getSavedBlueprintNames() {
+        Minecraft client = Minecraft.getInstance();
+        Path directory = namedBlueprintsDirectory(client);
+        if (!Files.isDirectory(directory)) return List.of();
+        try (var files = Files.list(directory)) {
+            return files.filter(Files::isRegularFile)
+                    .map(path -> path.getFileName().toString())
+                    .filter(file -> file.toLowerCase(java.util.Locale.ROOT).endsWith(".json"))
+                    .map(file -> file.substring(0, file.length() - 5))
+                    .sorted(String.CASE_INSENSITIVE_ORDER)
+                    .toList();
+        } catch (IOException exception) {
+            status = "저장 목록을 읽지 못했습니다: " + exception.getMessage();
+            return List.of();
+        }
+    }
+
+    public static void saveNamedBlueprint(String rawName) {
+        Minecraft client = Minecraft.getInstance();
+        if (!hasBlueprint()) {
+            status = "먼저 영역을 지정해 홀로그램을 만들어 주세요.";
+            return;
+        }
+        String name = cleanBlueprintName(rawName);
+        if (name.isEmpty()) {
+            status = "저장 이름을 입력해 주세요.";
+            return;
+        }
+        try {
+            Path path = namedBlueprintPath(client, name);
+            Files.createDirectories(path.getParent());
+            blueprint.name = name;
+            Files.writeString(path, GSON.toJson(blueprint));
+            status = "'" + name + "' 홀로그램을 저장했습니다.";
+            notice = status;
+            noticeColor = 0xFF80D8FF;
+            noticeTicks = 90;
+        } catch (IOException exception) {
+            status = "홀로그램 저장 실패: " + exception.getMessage();
+        }
+    }
+
+    public static boolean loadNamedBlueprint(String rawName) {
+        Minecraft client = Minecraft.getInstance();
+        Path path = namedBlueprintPath(client, rawName);
+        if (path == null || !Files.isRegularFile(path)) {
+            status = "저장된 홀로그램 파일을 찾을 수 없습니다.";
+            return false;
+        }
+        try {
+            BlueprintData loaded = GSON.fromJson(Files.readString(path), BlueprintData.class);
+            if (loaded == null || loaded.cells == null || loaded.cells.isEmpty()
+                    || loaded.cells.size() > MAX_CELLS) {
+                status = "홀로그램 파일이 비어 있거나 너무 큽니다.";
+                return false;
+            }
+            // A named load replaces the active blueprint instead of stacking with it.
+            blueprint = loaded;
+            blueprint.name = cleanBlueprintName(rawName);
+            selectedLayer = -1;
+            previewMode = false;
+            hologramEnabled = true;
+            if (client.level != null) rebuildGhostCache(client);
+            if (client.player != null) anchorInFrontOfPlayer();
+            status = "'" + blueprint.name + "' 홀로그램을 불러왔습니다.";
+            notice = status;
+            noticeColor = 0xFF80D8FF;
+            noticeTicks = 100;
+            return true;
+        } catch (Exception exception) {
+            status = "홀로그램 불러오기 실패: " + exception.getMessage();
+            return false;
+        }
+    }
+
+    public static void deleteNamedBlueprint(String rawName) {
+        Minecraft client = Minecraft.getInstance();
+        Path path = namedBlueprintPath(client, rawName);
+        if (path == null) return;
+        try {
+            Files.deleteIfExists(path);
+            status = "'" + cleanBlueprintName(rawName) + "' 홀로그램을 삭제했습니다.";
+        } catch (IOException exception) {
+            status = "홀로그램 삭제 실패: " + exception.getMessage();
+        }
+    }
+
     private static String pos(BlockPos pos) {
         return pos.getX() + ", " + pos.getY() + ", " + pos.getZ();
     }
@@ -1289,6 +1387,7 @@ public final class HologramClient implements ClientModInitializer {
     private record GhostHit(GhostCell cell, BlockPos target, Vec3 hit) {}
 
     private static final class BlueprintData {
+        String name;
         String dimension;
         int sourceX;
         int sourceY;

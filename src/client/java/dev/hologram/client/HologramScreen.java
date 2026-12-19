@@ -46,6 +46,10 @@ public final class HologramScreen extends Screen {
             this.onClose();
         }).bounds(left, y + 84, 150, 22).build());
 
+        addRenderableWidget(Button.builder(Component.literal("이름 지정 저장 / 불러오기"), button ->
+                Minecraft.getInstance().setScreenAndShow(new HologramBlueprintsScreen(this)))
+                .bounds(right, y + 84, 150, 22).build());
+
         addRenderableWidget(Button.builder(Component.literal("닫기"), button -> this.onClose())
                 .bounds(this.width / 2 - 55, this.height - 34, 110, 20).build());
     }
