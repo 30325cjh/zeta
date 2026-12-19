@@ -955,7 +955,7 @@ public final class HologramClient implements ClientModInitializer {
             status = "먼저 안전한 바닥에 내려선 뒤 시작하세요.";
             return;
         }
-remove source dimension restriction        autoBuildTasks.clear();
+        autoBuildTasks.clear();
         for (GhostCell cell : ghostCells) {
             if (!cell.state().isAir()) {
                 BlockPos target = transformedPos(cell);
