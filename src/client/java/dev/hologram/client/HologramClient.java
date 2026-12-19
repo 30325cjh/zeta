@@ -21,6 +21,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.gizmos.GizmoStyle;
@@ -44,11 +45,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public final class HologramClient implements ClientModInitializer {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -64,6 +68,7 @@ public final class HologramClient implements ClientModInitializer {
     private static KeyMapping moveDown;
     private static KeyMapping rotateLeft;
     private static KeyMapping rotateRight;
+    private static KeyMapping autoStopKey;
 
     private static boolean selectionMode;
     private static boolean hologramEnabled;
@@ -87,6 +92,25 @@ public final class HologramClient implements ClientModInitializer {
     private static int pendingBlockEntityTicks;
     private static boolean internalPlacement;
     private static int noticeColor = 0xFFFF3333;
+    private static BlockPos pendingBlockEntityTarget;
+    private static BlockHitResult pendingPlacementHit;
+    private static Item pendingPickupItem;
+    private static int pendingPickupTicks;
+    private static int pendingPickupAttempts;
+    private static String pendingPlacementNbt;
+
+    private static boolean autoBuildActive;
+    private static final List<GhostCell> autoBuildTasks = new ArrayList<>();
+    private static int autoBuildIndex;
+    private static List<BlockPos> autoPath = List.of();
+    private static int autoPathIndex;
+    private static int autoWaitTicks;
+    private static int autoPlaceRetries;
+    private static boolean autoSavedForward;
+    private static boolean autoSavedBack;
+    private static boolean autoSavedLeft;
+    private static boolean autoSavedRight;
+    private static boolean autoSavedJump;
 
     @Override
     public void onInitializeClient() {
@@ -99,6 +123,7 @@ public final class HologramClient implements ClientModInitializer {
         moveDown = registerKey("key.hologram.move_down", InputConstants.KEY_J);
         rotateLeft = registerKey("key.hologram.rotate_left", InputConstants.KEY_COMMA);
         rotateRight = registerKey("key.hologram.rotate_right", InputConstants.KEY_PERIOD);
+        autoStopKey = registerKey("key.hologram.auto_stop", InputConstants.KEY_F6);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openMenu.consumeClick()) {
@@ -107,52 +132,57 @@ public final class HologramClient implements ClientModInitializer {
             if (noticeTicks > 0) noticeTicks--;
             if (client.player == null || client.level == null) return;
 
-            if (pendingHotbarSlot >= 0) {
-                int slot = pendingHotbarSlot;
-                BlockPos target = pendingPlacementTarget;
-                String savedData = pendingBlockEntityData;
-                pendingHotbarSlot = -1;
-                pendingPlacementTarget = null;
-                pendingBlockEntityData = null;
+            if (autoStopKey.consumeClick() && autoBuildActive) {
+                stopAutoBuild(client, "자동설치를 중지했습니다.");
+            }
 
-                client.player.getInventory().setSelectedSlot(slot);
-                if (target != null && client.gameMode != null) {
-                    BlockPos support = target.below();
-                    Vec3 placePoint = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
-                    BlockHitResult placementHit = new BlockHitResult(placePoint,
-                            net.minecraft.core.Direction.UP, support, false);
-                    internalPlacement = true;
-                    try {
-                        client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, placementHit);
-                        if (savedData != null && !savedData.isBlank()) {
-                            pendingBlockEntityData = savedData;
-                            pendingPlacementTarget = target;
-                            pendingBlockEntityTicks = 6;
+            if (pendingPickupItem != null) {
+                pendingPickupTicks--;
+                int pickedSlot = findHotbarSlot(client.player, pendingPickupItem);
+                if (pickedSlot >= 0) {
+                    client.player.getInventory().setSelectedSlot(pickedSlot);
+                    pendingPickupItem = null;
+                    pendingPickupTicks = 0;
+                    pendingPickupAttempts = 0;
+                    if (pendingPlacementHit != null && client.gameMode != null) {
+                        performScheduledPlacement(client, pendingPlacementHit, pendingPlacementNbt);
+                        pendingPlacementHit = null;
+                        pendingPlacementNbt = null;
+                    }
+                } else if (pendingPickupTicks <= 0) {
+                    pendingPickupItem = null;
+                    pendingPlacementHit = null;
+                    pendingPlacementNbt = null;
+                    if (autoBuildActive || pendingPickupAttempts > 0) {
+                        String message = "서버에서 필요한 블록을 핫바로 가져오지 못했습니다.";
+                        if (autoBuildActive) stopAutoBuild(client, message);
+                        else {
+                            notice = message;
+                            noticeColor = 0xFFFF5555;
+                            noticeTicks = 100;
+                            status = message;
+                            pendingPickupAttempts = 0;
                         }
-                    } catch (RuntimeException exception) {
-                        notice = "블록 설치 동작이 거부됐습니다. 월드 상태를 확인해 주세요.";
-                        noticeColor = 0xFFFF5555;
-                        noticeTicks = 100;
-                        status = "블록 설치 중 오류: " + exception.getClass().getSimpleName();
-                    } finally {
-                        internalPlacement = false;
                     }
                 }
             }
 
             if (pendingBlockEntityTicks > 0 && --pendingBlockEntityTicks == 0) {
                 String savedData = pendingBlockEntityData;
-                BlockPos target = pendingPlacementTarget;
+                BlockPos target = pendingBlockEntityTarget;
                 pendingBlockEntityData = null;
-                pendingPlacementTarget = null;
+                pendingBlockEntityTarget = null;
                 if (savedData != null && target != null && client.getConnection() != null) {
                     String command = "data merge block " + target.getX() + " " + target.getY() + " "
                             + target.getZ() + " " + savedData;
                     client.getConnection().sendCommand(command);
-                    status = "블록 엔티티 데이터 복원 명령을 전송했습니다. 서버 권한이 없으면 거부됩니다.";
+                    status = "블록 데이터 복원 명령을 전송했습니다. 서버 권한이 없으면 거부됩니다.";
                 }
             }
 
+            if (autoBuildActive) {
+                tickAutoBuild(client);
+            }
             if (cachedLevel != client.level) {
                 cachedLevel = client.level;
                 rebuildGhostCache(client);
@@ -202,7 +232,7 @@ public final class HologramClient implements ClientModInitializer {
                 }
                 return InteractionResult.FAIL;
             }
-            if (!hologramEnabled || selectionMode) return InteractionResult.PASS;
+            if (!hologramEnabled || selectionMode || autoBuildActive) return InteractionResult.PASS;
             GhostHit ghost = rayTraceGhost(local);
             if (ghost == null || ghost.hit().distanceTo(local.getEyePosition()) > hit.getLocation().distanceTo(local.getEyePosition()) + 0.05) {
                 return InteractionResult.PASS;
@@ -240,7 +270,7 @@ public final class HologramClient implements ClientModInitializer {
                 captureRegion(Minecraft.getInstance());
                 return InteractionResult.FAIL;
             }
-            if (!hologramEnabled || selectionMode) return InteractionResult.PASS;
+            if (!hologramEnabled || selectionMode || autoBuildActive) return InteractionResult.PASS;
             GhostHit ghost = rayTraceGhost(local);
             return ghost == null ? InteractionResult.PASS : scheduleGhostPlacement(local, ghost);
         });
@@ -262,6 +292,12 @@ public final class HologramClient implements ClientModInitializer {
                                     Component.literal("두 번째 지정: " + pos(secondCorner)),
                                     centerX, bottomY - 91, 0xFF4C83FF);
                         }
+                    }
+                    if (autoBuildActive) {
+                        graphics.centeredText(client.font,
+                                Component.literal("자동설치 " + Math.min(autoBuildIndex + 1, autoBuildTasks.size())
+                                        + " / " + autoBuildTasks.size() + " · F6 중지"),
+                                centerX, bottomY - 106, 0xFFFFDD55);
                     }
                     if (noticeTicks > 0) {
                         graphics.centeredText(client.font, Component.literal(notice),
@@ -472,6 +508,9 @@ public final class HologramClient implements ClientModInitializer {
 
         BlueprintData data = new BlueprintData();
         data.dimension = client.level.dimension().identifier().toString();
+        data.sourceX = minX;
+        data.sourceY = minY;
+        data.sourceZ = minZ;
         data.width = maxX - minX + 1;
         data.height = maxY - minY + 1;
         data.depth = maxZ - minZ + 1;
@@ -559,49 +598,427 @@ public final class HologramClient implements ClientModInitializer {
     }
 
     private static InteractionResult scheduleGhostPlacement(LocalPlayer player, GhostHit hit) {
+        Minecraft client = Minecraft.getInstance();
         Item required = hit.cell().state().getBlock().asItem();
         if (required == Items.AIR) return InteractionResult.PASS;
-        if (pendingHotbarSlot >= 0) return InteractionResult.CONSUME;
+        if (pendingPickupItem != null || pendingPlacementHit != null) return InteractionResult.CONSUME;
 
-        int hotbarSlot = -1;
-        for (int i = 0; i < 9; i++) {
-            if (player.getInventory().getItem(i).is(required)) {
-                hotbarSlot = i;
-                break;
-            }
-        }
-        if (hotbarSlot < 0) {
-            int total = getAvailableCount(required);
-            int inside = getShulkerCount(required);
-            if (inside > 0 && total > 0) {
-                notice = "필요한 블록이 셜커 상자 안에 있습니다.";
-                noticeColor = 0xFFFF5555;
-                noticeTicks = 100;
-                status = "셜커 상자 안의 블록은 직접 꺼내야 합니다.";
-            } else if (total > 0) {
-                notice = "필요한 블록을 핫바에 놓아 주세요.";
-                noticeColor = 0xFFFF5555;
-                noticeTicks = 100;
-                status = "블록이 인벤토리에 있지만 핫바에는 없습니다.";
-            } else {
-                notice = "필요한 블록이 인벤토리에 없습니다.";
-                noticeColor = 0xFFFF5555;
-                noticeTicks = 100;
-                status = notice;
-            }
+        BlockHitResult placementHit = findPlacementHit(client, player, hit.target());
+        if (placementHit == null) {
+            notice = "받침 블록이 없거나 실제 설치 사거리 밖입니다.";
+            noticeColor = 0xFFFF5555;
+            noticeTicks = 100;
+            status = notice;
             return InteractionResult.CONSUME;
         }
 
-        // Defer inventory mutation and useItemOn until END_CLIENT_TICK.
-        // This avoids calling the interaction manager recursively from Fabric's click callback.
-        pendingHotbarSlot = hotbarSlot;
-        pendingPlacementTarget = hit.target();
-        pendingBlockEntityData = hit.cell().blockEntityData();
-        notice = "필요한 블록 선택 및 설치를 시도합니다.";
+        int hotbarSlot = findHotbarSlot(player, required);
+        pendingPlacementHit = placementHit;
+        pendingPlacementNbt = hit.cell().blockEntityData();
+        pendingPickupItem = required;
+        pendingPickupTicks = 12;
+
+        if (hotbarSlot >= 0) {
+            player.getInventory().setSelectedSlot(hotbarSlot);
+            pendingPickupAttempts = 0;
+            return InteractionResult.CONSUME;
+        }
+
+        if (getLooseInventoryCount(player, required) <= 0) {
+            pendingPickupItem = null;
+            pendingPlacementHit = null;
+            pendingPlacementNbt = null;
+            notice = getShulkerCount(required) > 0
+                    ? "필요한 블록이 셜커 상자 안에 있습니다."
+                    : "필요한 블록이 인벤토리에 없습니다.";
+            noticeColor = 0xFFFF5555;
+            noticeTicks = 100;
+            status = notice;
+            return InteractionResult.CONSUME;
+        }
+
+        BlockPos source = findSourceForItem(client, required);
+        if (source == null || client.gameMode == null) {
+            pendingPickupItem = null;
+            pendingPlacementHit = null;
+            pendingPlacementNbt = null;
+            notice = "필요한 아이템을 자동 선택할 원본 블록을 찾지 못했습니다.";
+            noticeColor = 0xFFFF5555;
+            noticeTicks = 100;
+            status = notice;
+            return InteractionResult.CONSUME;
+        }
+
+        pendingPickupAttempts = 1;
+        client.gameMode.handlePickItemFromBlock(source, false);
+        notice = "필요한 블록을 인벤토리에서 자동으로 선택하는 중";
         noticeColor = 0xFFFFDD55;
         noticeTicks = 80;
-        status = "핫바 선택과 설치는 다음 게임 틱에서 처리합니다.";
+        status = notice;
         return InteractionResult.CONSUME;
+    }
+
+    private static int findHotbarSlot(LocalPlayer player, Item item) {
+        for (int slot = 0; slot < 9; slot++) {
+            if (player.getInventory().getItem(slot).is(item)) return slot;
+        }
+        return -1;
+    }
+
+    private static int getLooseInventoryCount(LocalPlayer player, Item item) {
+        int total = 0;
+        for (int slot = 0; slot < player.getInventory().getContainerSize(); slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (stack.is(item)) total += stack.getCount();
+        }
+        return total;
+    }
+
+    private static BlockPos findSourceForItem(Minecraft client, Item item) {
+        if (client.level == null || client.player == null) return null;
+        if (blueprint != null && blueprint.cells != null) {
+            for (Cell cell : blueprint.cells) {
+                BlockPos source = new BlockPos(blueprint.sourceX + cell.x,
+                        blueprint.sourceY + cell.y, blueprint.sourceZ + cell.z);
+                if (client.level.getBlockState(source).getBlock().asItem() == item) return source;
+            }
+        }
+
+        BlockPos center = client.player.blockPosition();
+        for (int radius = 1; radius <= 16; radius++) {
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dx = -radius; dx <= radius; dx++) {
+                    for (int dz = -radius; dz <= radius; dz++) {
+                        if (Math.max(Math.abs(dx), Math.abs(dz)) != radius) continue;
+                        BlockPos candidate = center.offset(dx, dy, dz);
+                        if (client.level.getBlockState(candidate).getBlock().asItem() == item) return candidate;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Vec3 faceCenter(BlockPos pos, Direction face) {
+        return new Vec3(pos.getX() + 0.5 + face.getStepX() * 0.5,
+                pos.getY() + 0.5 + face.getStepY() * 0.5,
+                pos.getZ() + 0.5 + face.getStepZ() * 0.5);
+    }
+
+    private static BlockHitResult findPlacementHit(Minecraft client, LocalPlayer player, BlockPos target) {
+        if (client.level == null) return null;
+        Direction[] faces = {Direction.UP, Direction.NORTH, Direction.SOUTH,
+                Direction.WEST, Direction.EAST, Direction.DOWN};
+        Vec3 eye = player.getEyePosition();
+        for (Direction face : faces) {
+            BlockPos support = target.relative(face.getOpposite());
+            BlockState supportState = client.level.getBlockState(support);
+            if (supportState.isAir() || !supportState.isFaceSturdy(client.level, support, face)) continue;
+            Vec3 hitLocation = faceCenter(support, face);
+            if (eye.distanceTo(hitLocation) > 4.5) continue;
+            return new BlockHitResult(hitLocation, face, support, false);
+        }
+        return null;
+    }
+
+    private static void performScheduledPlacement(Minecraft client, BlockHitResult hit, String savedNbt) {
+        if (client.player == null || client.gameMode == null) return;
+        BlockPos target = hit.getBlockPos().relative(hit.getDirection());
+        internalPlacement = true;
+        try {
+            client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, hit);
+            if (savedNbt != null && !savedNbt.isBlank()) {
+                pendingBlockEntityData = savedNbt;
+                pendingBlockEntityTarget = target;
+                pendingBlockEntityTicks = 8;
+            }
+        } catch (RuntimeException exception) {
+            notice = "블록 설치 중 오류: " + exception.getClass().getSimpleName();
+            noticeColor = 0xFFFF5555;
+            noticeTicks = 100;
+            status = notice;
+        } finally {
+            internalPlacement = false;
+        }
+    }
+
+    public static void toggleAutoBuild() {
+        Minecraft client = Minecraft.getInstance();
+        if (autoBuildActive) stopAutoBuild(client, "자동설치를 중지했습니다.");
+        else startAutoBuild(client);
+    }
+
+    public static boolean isAutoBuildActive() {
+        return autoBuildActive;
+    }
+
+    private static void startAutoBuild(Minecraft client) {
+        if (client.player == null || client.level == null || !hasBlueprint()) {
+            status = "월드에 들어가 설계도를 불러온 뒤 시작하세요.";
+            return;
+        }
+        if (client.player.isPassenger() || !client.player.onGround()) {
+            status = "먼저 안전한 바닥에 내려선 뒤 시작하세요.";
+            return;
+        }
+        if (blueprint.dimension != null
+                && !blueprint.dimension.equals(client.level.dimension().identifier().toString())) {
+            status = "설계도를 저장한 차원에서만 자동설치할 수 있습니다.";
+            return;
+        }
+
+        autoBuildTasks.clear();
+        for (GhostCell cell : ghostCells) {
+            if (!cell.state().isAir()) {
+                BlockPos target = transformedPos(cell);
+                if (!client.level.getBlockState(target).equals(transformedState(cell))) {
+                    autoBuildTasks.add(cell);
+                }
+            }
+        }
+        autoBuildTasks.sort(Comparator.comparingInt((GhostCell cell) -> transformedPos(cell).getY())
+                .thenComparingInt(cell -> transformedPos(cell).getZ())
+                .thenComparingInt(cell -> transformedPos(cell).getX()));
+        if (autoBuildTasks.isEmpty()) {
+            status = "이미 모든 블록이 일치합니다.";
+            return;
+        }
+
+        autoSavedForward = client.options.keyUp.isDown();
+        autoSavedBack = client.options.keyDown.isDown();
+        autoSavedLeft = client.options.keyLeft.isDown();
+        autoSavedRight = client.options.keyRight.isDown();
+        autoSavedJump = client.options.keyJump.isDown();
+        autoBuildActive = true;
+        autoBuildIndex = 0;
+        autoPath = List.of();
+        autoPathIndex = 0;
+        autoWaitTicks = 0;
+        autoPlaceRetries = 0;
+        pendingPickupItem = null;
+        pendingPlacementHit = null;
+        hologramEnabled = true;
+        notice = "자동설치 시작 · F6으로 언제든 중지";
+        noticeColor = 0xFFFFDD55;
+        noticeTicks = 120;
+        status = notice;
+    }
+
+    private static void stopAutoBuild(Minecraft client, String message) {
+        if (client != null && client.options != null) {
+            client.options.keyUp.setDown(autoSavedForward);
+            client.options.keyDown.setDown(autoSavedBack);
+            client.options.keyLeft.setDown(autoSavedLeft);
+            client.options.keyRight.setDown(autoSavedRight);
+            client.options.keyJump.setDown(autoSavedJump);
+        }
+        autoBuildActive = false;
+        autoBuildTasks.clear();
+        autoPath = List.of();
+        autoPathIndex = 0;
+        autoWaitTicks = 0;
+        pendingPickupItem = null;
+        pendingPickupTicks = 0;
+        pendingPlacementHit = null;
+        pendingPlacementNbt = null;
+        status = message;
+        notice = message;
+        noticeColor = 0xFFFFDD55;
+        noticeTicks = 100;
+    }
+
+    private static boolean canStandAt(Minecraft client, BlockPos feet) {
+        if (client.level == null) return false;
+        BlockPos head = feet.above();
+        BlockPos floor = feet.below();
+        if (!client.level.getBlockState(feet).isAir()
+                || !client.level.getBlockState(head).isAir()) return false;
+        BlockState floorState = client.level.getBlockState(floor);
+        return !floorState.isAir() && floorState.isFaceSturdy(client.level, floor, Direction.UP);
+    }
+
+    private static boolean isBuildStand(BlockPos feet, BlockPos target) {
+        int dx = Math.abs(feet.getX() - target.getX());
+        int dz = Math.abs(feet.getZ() - target.getZ());
+        int dy = Math.abs(feet.getY() - target.getY());
+        if (dx + dz != 1 || dy > 3) return false;
+        Vec3 eye = new Vec3(feet.getX() + 0.5, feet.getY() + 1.62, feet.getZ() + 0.5);
+        for (Direction face : new Direction[]{Direction.UP, Direction.NORTH, Direction.SOUTH,
+                Direction.WEST, Direction.EAST, Direction.DOWN}) {
+            BlockPos support = target.relative(face.getOpposite());
+            if (eye.distanceTo(faceCenter(support, face)) <= 4.5) return true;
+        }
+        return false;
+    }
+
+    private static List<BlockPos> findPathToBuildStand(Minecraft client, BlockPos start, BlockPos target) {
+        if (client.level == null) return List.of();
+        ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+        Map<BlockPos, BlockPos> previous = new HashMap<>();
+        Set<BlockPos> visited = new HashSet<>();
+        queue.add(start);
+        visited.add(start);
+        Direction[] horizontal = {Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST};
+        BlockPos found = null;
+        int examined = 0;
+        while (!queue.isEmpty() && examined < 3500) {
+            BlockPos current = queue.removeFirst();
+            examined++;
+            if (canStandAt(client, current) && isBuildStand(current, target)) {
+                found = current;
+                break;
+            }
+            for (Direction direction : horizontal) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    BlockPos next = current.relative(direction).offset(0, dy, 0);
+                    if (Math.abs(next.getX() - start.getX()) > 32
+                            || Math.abs(next.getZ() - start.getZ()) > 32
+                            || Math.abs(next.getY() - start.getY()) > 4) continue;
+                    if (visited.contains(next) || !canStandAt(client, next)) continue;
+                    visited.add(next);
+                    previous.put(next, current);
+                    queue.addLast(next);
+                }
+            }
+        }
+        if (found == null) return List.of();
+        ArrayList<BlockPos> path = new ArrayList<>();
+        for (BlockPos node = found; node != null; node = previous.get(node)) path.add(node);
+        java.util.Collections.reverse(path);
+        return path;
+    }
+
+    private static void tickAutoBuild(Minecraft client) {
+        if (!autoBuildActive || client.player == null || client.level == null) return;
+        if (client.gui.screen() != null || client.player.isPassenger() || client.player.isDeadOrDying()) {
+            stopAutoBuild(client, "화면 전환 또는 플레이어 상태 변경으로 자동설치를 중지했습니다.");
+            return;
+        }
+        LocalPlayer player = client.player;
+        if (autoWaitTicks > 0) {
+            autoWaitTicks--;
+            return;
+        }
+
+        while (autoBuildIndex < autoBuildTasks.size()) {
+            GhostCell cell = autoBuildTasks.get(autoBuildIndex);
+            BlockPos target = transformedPos(cell);
+            BlockState expected = transformedState(cell);
+            if (client.level.getBlockState(target).equals(expected)) {
+                autoBuildIndex++;
+                autoPath = List.of();
+                autoPathIndex = 0;
+                autoPlaceRetries = 0;
+                continue;
+            }
+
+            Item required = expected.getBlock().asItem();
+            int hotbar = findHotbarSlot(player, required);
+            if (hotbar < 0) {
+                if (pendingPickupItem != null) return;
+                if (getLooseInventoryCount(player, required) <= 0) {
+                    String message = getShulkerCount(required) > 0
+                            ? "필요한 블록이 셜커 상자 안에 있어 자동설치를 멈췄습니다."
+                            : "필요한 블록이 인벤토리에 없어 자동설치를 멈췄습니다.";
+                    stopAutoBuild(client, message);
+                    return;
+                }
+                BlockPos source = findSourceForItem(client, required);
+                if (source == null || client.gameMode == null) {
+                    stopAutoBuild(client, "필요한 블록을 자동 선택할 원본을 찾지 못했습니다.");
+                    return;
+                }
+                pendingPickupItem = required;
+                pendingPickupTicks = 30;
+                pendingPickupAttempts = 1;
+                client.gameMode.handlePickItemFromBlock(source, false);
+                autoWaitTicks = 4;
+                status = "필요한 블록을 자동으로 핫바에 가져오는 중";
+                return;
+            }
+            player.getInventory().setSelectedSlot(hotbar);
+
+            if (autoPath.isEmpty()) {
+                autoPath = findPathToBuildStand(client, player.blockPosition(), target);
+                autoPathIndex = autoPath.size() > 1 ? 1 : 0;
+                if (autoPath.isEmpty()) {
+                    stopAutoBuild(client, "안전하게 걸어갈 경로를 찾지 못했습니다. 주변을 정리해 주세요.");
+                    return;
+                }
+            }
+
+            if (autoPathIndex < autoPath.size()) {
+                BlockPos next = autoPath.get(autoPathIndex);
+                double dx = next.getX() + 0.5 - player.getX();
+                double dz = next.getZ() + 0.5 - player.getZ();
+                if (dx * dx + dz * dz < 0.12
+                        && Math.abs(player.getY() - next.getY()) < 0.9) {
+                    autoPathIndex++;
+                    next = autoPathIndex < autoPath.size() ? autoPath.get(autoPathIndex) : null;
+                }
+                if (next != null) {
+                    dx = next.getX() + 0.5 - player.getX();
+                    dz = next.getZ() + 0.5 - player.getZ();
+                    player.setYRot((float) Math.toDegrees(Math.atan2(-dx, dz)));
+                    player.setXRot(0.0F);
+                    client.options.keyUp.setDown(true);
+                    client.options.keyDown.setDown(false);
+                    client.options.keyLeft.setDown(false);
+                    client.options.keyRight.setDown(false);
+                    client.options.keyJump.setDown(next.getY() > player.blockPosition().getY());
+                    status = "자동설치 이동 중: " + (autoBuildIndex + 1) + "/" + autoBuildTasks.size();
+                    return;
+                }
+            }
+
+            releaseAutoMovement(client);
+            BlockHitResult placementHit = findPlacementHit(client, player, target);
+            if (placementHit == null) {
+                stopAutoBuild(client, "받침 블록이 없거나 설치 사거리 밖입니다.");
+                return;
+            }
+            aimAt(player, placementHit.getLocation());
+            internalPlacement = true;
+            try {
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, placementHit);
+                if (cell.blockEntityData() != null && !cell.blockEntityData().isBlank()) {
+                    pendingBlockEntityData = cell.blockEntityData();
+                    pendingBlockEntityTarget = target;
+                    pendingBlockEntityTicks = 8;
+                }
+            } catch (RuntimeException exception) {
+                stopAutoBuild(client, "블록 설치 중 오류가 발생해 자동설치를 중지했습니다.");
+                return;
+            } finally {
+                internalPlacement = false;
+            }
+            autoWaitTicks = 8;
+            autoPlaceRetries++;
+            status = "자동설치 배치 확인 중: " + (autoBuildIndex + 1) + "/" + autoBuildTasks.size();
+            if (autoPlaceRetries > 3 && !client.level.getBlockState(target).equals(expected)) {
+                stopAutoBuild(client, "서버가 블록 설치를 받아들이지 않아 자동설치를 멈췄습니다.");
+            }
+            return;
+        }
+        stopAutoBuild(client, "자동설치 완료!");
+    }
+
+    private static void aimAt(LocalPlayer player, Vec3 target) {
+        Vec3 eye = player.getEyePosition();
+        double dx = target.x - eye.x;
+        double dy = target.y - eye.y;
+        double dz = target.z - eye.z;
+        double horizontal = Math.sqrt(dx * dx + dz * dz);
+        player.setYRot((float) Math.toDegrees(Math.atan2(-dx, dz)));
+        player.setXRot((float) -Math.toDegrees(Math.atan2(dy, horizontal)));
+    }
+
+    private static void releaseAutoMovement(Minecraft client) {
+        client.options.keyUp.setDown(autoSavedForward);
+        client.options.keyDown.setDown(autoSavedBack);
+        client.options.keyLeft.setDown(autoSavedLeft);
+        client.options.keyRight.setDown(autoSavedRight);
+        client.options.keyJump.setDown(autoSavedJump);
     }
 
     private static void rebuildGhostCache(Minecraft client) {
@@ -663,6 +1080,9 @@ public final class HologramClient implements ClientModInitializer {
 
     private static final class BlueprintData {
         String dimension;
+        int sourceX;
+        int sourceY;
+        int sourceZ;
         int width;
         int height;
         int depth;
