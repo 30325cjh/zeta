@@ -81,6 +81,12 @@ public final class HologramClient implements ClientModInitializer {
     private static String notice = "";
     private static String status = "준비됨";
     private static Object cachedLevel;
+    private static int pendingHotbarSlot = -1;
+    private static BlockPos pendingPlacementTarget;
+    private static String pendingBlockEntityData;
+    private static int pendingBlockEntityTicks;
+    private static boolean internalPlacement;
+    private static int noticeColor = 0xFFFF3333;
 
     @Override
     public void onInitializeClient() {
@@ -100,6 +106,53 @@ public final class HologramClient implements ClientModInitializer {
             }
             if (noticeTicks > 0) noticeTicks--;
             if (client.player == null || client.level == null) return;
+
+            if (pendingHotbarSlot >= 0) {
+                int slot = pendingHotbarSlot;
+                BlockPos target = pendingPlacementTarget;
+                String savedData = pendingBlockEntityData;
+                pendingHotbarSlot = -1;
+                pendingPlacementTarget = null;
+                pendingBlockEntityData = null;
+
+                client.player.getInventory().setSelectedSlot(slot);
+                if (target != null && client.gameMode != null) {
+                    BlockPos support = target.below();
+                    Vec3 placePoint = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
+                    BlockHitResult placementHit = new BlockHitResult(placePoint,
+                            net.minecraft.core.Direction.UP, support, false);
+                    internalPlacement = true;
+                    try {
+                        client.gameMode.useItemOn(client.player, InteractionHand.MAIN_HAND, placementHit);
+                        if (savedData != null && !savedData.isBlank()) {
+                            pendingBlockEntityData = savedData;
+                            pendingPlacementTarget = target;
+                            pendingBlockEntityTicks = 6;
+                        }
+                    } catch (RuntimeException exception) {
+                        notice = "블록 설치 동작이 거부됐습니다. 월드 상태를 확인해 주세요.";
+                        noticeColor = 0xFFFF5555;
+                        noticeTicks = 100;
+                        status = "블록 설치 중 오류: " + exception.getClass().getSimpleName();
+                    } finally {
+                        internalPlacement = false;
+                    }
+                }
+            }
+
+            if (pendingBlockEntityTicks > 0 && --pendingBlockEntityTicks == 0) {
+                String savedData = pendingBlockEntityData;
+                BlockPos target = pendingPlacementTarget;
+                pendingBlockEntityData = null;
+                pendingPlacementTarget = null;
+                if (savedData != null && target != null && client.getConnection() != null) {
+                    String command = "data merge block " + target.getX() + " " + target.getY() + " "
+                            + target.getZ() + " " + savedData;
+                    client.getConnection().sendCommand(command);
+                    status = "블록 엔티티 데이터 복원 명령을 전송했습니다. 서버 권한이 없으면 거부됩니다.";
+                }
+            }
+
             if (cachedLevel != client.level) {
                 cachedLevel = client.level;
                 rebuildGhostCache(client);
@@ -107,10 +160,23 @@ public final class HologramClient implements ClientModInitializer {
             if (client.gui.screen() != null) return;
 
             if (hologramEnabled) {
-                if (moveLeft.consumeClick()) originX--;
-                if (moveRight.consumeClick()) originX++;
-                if (moveForward.consumeClick()) originZ--;
-                if (moveBack.consumeClick()) originZ++;
+                boolean shift = client.options.keyShift.isDown();
+                if (moveLeft.consumeClick()) {
+                    if (shift) rotation = (rotation + 3) & 3;
+                    else originX--;
+                }
+                if (moveRight.consumeClick()) {
+                    if (shift) rotation = (rotation + 1) & 3;
+                    else originX++;
+                }
+                if (moveForward.consumeClick()) {
+                    if (shift) originY++;
+                    else originZ--;
+                }
+                if (moveBack.consumeClick()) {
+                    if (shift) originY--;
+                    else originZ++;
+                }
                 if (moveUp.consumeClick()) originY++;
                 if (moveDown.consumeClick()) originY--;
                 if (rotateLeft.consumeClick()) rotation = (rotation + 3) & 3;
@@ -120,10 +186,20 @@ public final class HologramClient implements ClientModInitializer {
 
         UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
             if (!level.isClientSide() || !(player instanceof LocalPlayer local)) return InteractionResult.PASS;
+            if (internalPlacement) return InteractionResult.PASS;
             ItemStack held = player.getItemInHand(hand);
             if (selectionMode && held.is(Items.STICK)) {
-                firstCorner = hit.getBlockPos().immutable();
-                status = "첫 번째 점: " + pos(firstCorner) + " / 왼쪽 클릭으로 두 번째 점 지정";
+                if (firstCorner == null) {
+                    firstCorner = hit.getBlockPos().immutable();
+                    status = "첫 번째 점: " + pos(firstCorner) + " / 왼쪽 클릭으로 두 번째 점 지정";
+                    notice = "첫 번째 지점 지정됨";
+                    noticeColor = 0xFF55FF66;
+                    noticeTicks = 80;
+                } else {
+                    notice = "첫 번째 지점은 이미 지정됐어요. 두 번째는 좌클릭하세요.";
+                    noticeColor = 0xFF55FF66;
+                    noticeTicks = 80;
+                }
                 return InteractionResult.FAIL;
             }
             if (!hologramEnabled || selectionMode) return InteractionResult.PASS;
@@ -131,20 +207,31 @@ public final class HologramClient implements ClientModInitializer {
             if (ghost == null || ghost.hit().distanceTo(local.getEyePosition()) > hit.getLocation().distanceTo(local.getEyePosition()) + 0.05) {
                 return InteractionResult.PASS;
             }
-            return useGhostBlock(local, hand, ghost);
+            return scheduleGhostPlacement(local, ghost);
         });
 
         AttackBlockCallback.EVENT.register((player, level, hand, pos, direction) -> {
             if (!level.isClientSide() || !selectionMode || !player.getItemInHand(hand).is(Items.STICK)) {
                 return InteractionResult.PASS;
             }
+            if (firstCorner == null) {
+                notice = "먼저 막대로 첫 번째 지점을 우클릭하세요.";
+                noticeColor = 0xFFFF5555;
+                noticeTicks = 80;
+                status = notice;
+                return InteractionResult.FAIL;
+            }
             secondCorner = pos.immutable();
             status = "두 번째 점: " + pos(secondCorner) + " / 빈 곳을 막대로 우클릭해 영역 저장";
+            notice = "두 번째 지점 지정됨";
+            noticeColor = 0xFF4C83FF;
+            noticeTicks = 80;
             return InteractionResult.FAIL;
         });
 
         UseItemCallback.EVENT.register((player, level, hand) -> {
             if (!level.isClientSide() || !(player instanceof LocalPlayer local)) return InteractionResult.PASS;
+            if (internalPlacement) return InteractionResult.PASS;
             if (selectionMode && player.getItemInHand(hand).is(Items.STICK)) {
                 if (firstCorner == null || secondCorner == null) {
                     status = "두 점을 먼저 지정하세요.";
@@ -155,17 +242,30 @@ public final class HologramClient implements ClientModInitializer {
             }
             if (!hologramEnabled || selectionMode) return InteractionResult.PASS;
             GhostHit ghost = rayTraceGhost(local);
-            return ghost == null ? InteractionResult.PASS : useGhostBlock(local, hand, ghost);
+            return ghost == null ? InteractionResult.PASS : scheduleGhostPlacement(local, ghost);
         });
 
         HudElementRegistry.attachElementAfter(VanillaHudElements.HOTBAR,
                 Identifier.fromNamespaceAndPath("hologram", "shulker_notice"), graphics -> {
                     Minecraft client = Minecraft.getInstance();
-                    if (noticeTicks > 0 && client.player != null) {
+                    if (client.player == null) return;
+                    int centerX = client.getWindow().getGuiScaledWidth() / 2;
+                    int bottomY = client.getWindow().getGuiScaledHeight();
+                    if (selectionMode) {
+                        if (firstCorner != null) {
+                            graphics.centeredText(client.font,
+                                    Component.literal("첫 번째 지정: " + pos(firstCorner)),
+                                    centerX, bottomY - 106, 0xFF55FF66);
+                        }
+                        if (secondCorner != null) {
+                            graphics.centeredText(client.font,
+                                    Component.literal("두 번째 지정: " + pos(secondCorner)),
+                                    centerX, bottomY - 91, 0xFF4C83FF);
+                        }
+                    }
+                    if (noticeTicks > 0) {
                         graphics.centeredText(client.font, Component.literal(notice),
-                                client.getWindow().getGuiScaledWidth() / 2,
-                                client.getWindow().getGuiScaledHeight() - 62,
-                                0xFFFF3333);
+                                centerX, bottomY - 62, noticeColor);
                     }
                 });
 
@@ -202,7 +302,18 @@ public final class HologramClient implements ClientModInitializer {
         // Air cells and non-model blocks stay visible as lightweight boxes.
         LevelRenderEvents.BEFORE_GIZMOS.register(context -> {
             Minecraft client = Minecraft.getInstance();
-            if (!hologramEnabled || client.level == null || ghostCells.isEmpty()) return;
+            if (client.level == null) return;
+            if (selectionMode && firstCorner != null) {
+                Gizmos.cuboid(new AABB(firstCorner.getX(), firstCorner.getY(), firstCorner.getZ(),
+                        firstCorner.getX() + 1.0, firstCorner.getY() + 1.0, firstCorner.getZ() + 1.0),
+                        new GizmoStyle(0xFF38FF70, 2.0F, 0x5538FF70)).setAlwaysOnTop();
+            }
+            if (selectionMode && secondCorner != null) {
+                Gizmos.cuboid(new AABB(secondCorner.getX(), secondCorner.getY(), secondCorner.getZ(),
+                        secondCorner.getX() + 1.0, secondCorner.getY() + 1.0, secondCorner.getZ() + 1.0),
+                        new GizmoStyle(0xFF153FBD, 2.5F, 0x88305ACB)).setAlwaysOnTop();
+            }
+            if (!hologramEnabled || ghostCells.isEmpty()) return;
             int rendered = 0;
             for (GhostCell cell : ghostCells) {
                 if (!cell.state().isAir() && cell.state().getRenderShape() == RenderShape.MODEL) continue;
@@ -240,6 +351,8 @@ public final class HologramClient implements ClientModInitializer {
             secondCorner = null;
             status = "막대를 들고 블록 우클릭 → 첫 점, 좌클릭 → 둘째 점, 빈 곳 우클릭 → 저장";
         } else {
+            firstCorner = null;
+            secondCorner = null;
             status = "선택 모드 종료";
         }
     }
@@ -385,6 +498,8 @@ public final class HologramClient implements ClientModInitializer {
         rotation = 0;
         selectionMode = false;
         saveBlueprint(client);
+        firstCorner = null;
+        secondCorner = null;
         status = "영역 저장 완료: " + data.width + "×" + data.height + "×" + data.depth + " (공기 포함)";
     }
 
@@ -443,10 +558,10 @@ public final class HologramClient implements ClientModInitializer {
         return nearest;
     }
 
-    private static InteractionResult useGhostBlock(LocalPlayer player, InteractionHand hand, GhostHit hit) {
-        Minecraft client = Minecraft.getInstance();
+    private static InteractionResult scheduleGhostPlacement(LocalPlayer player, GhostHit hit) {
         Item required = hit.cell().state().getBlock().asItem();
         if (required == Items.AIR) return InteractionResult.PASS;
+        if (pendingHotbarSlot >= 0) return InteractionResult.CONSUME;
 
         int hotbarSlot = -1;
         for (int i = 0; i < 9; i++) {
@@ -459,42 +574,33 @@ public final class HologramClient implements ClientModInitializer {
             int total = getAvailableCount(required);
             int inside = getShulkerCount(required);
             if (inside > 0 && total > 0) {
-                notice = "셜커상자에 블록이 있습니다.";
+                notice = "필요한 블록이 셜커 상자 안에 있습니다.";
+                noticeColor = 0xFFFF5555;
                 noticeTicks = 100;
                 status = "셜커 상자 안의 블록은 직접 꺼내야 합니다.";
-                return InteractionResult.CONSUME;
-            }
-            if (total > 0) {
-                notice = "블록을 핫바에 놓아 주세요.";
+            } else if (total > 0) {
+                notice = "필요한 블록을 핫바에 놓아 주세요.";
+                noticeColor = 0xFFFF5555;
                 noticeTicks = 100;
                 status = "블록이 인벤토리에 있지만 핫바에는 없습니다.";
-                return InteractionResult.CONSUME;
+            } else {
+                notice = "필요한 블록이 인벤토리에 없습니다.";
+                noticeColor = 0xFFFF5555;
+                noticeTicks = 100;
+                status = notice;
             }
-            status = "필요한 블록이 인벤토리에 없습니다.";
             return InteractionResult.CONSUME;
         }
 
-        player.getInventory().setSelectedSlot(hotbarSlot);
-        BlockPos target = hit.target();
-        BlockPos support = target.below();
-        Vec3 placePoint = new Vec3(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
-        BlockHitResult placementHit = new BlockHitResult(placePoint, net.minecraft.core.Direction.UP, support, false);
-        if (client.gameMode != null) {
-            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, placementHit);
-        }
-        String savedData = hit.cell().blockEntityData();
-        if (savedData != null && !savedData.isBlank()) {
-            if (client.getConnection() != null) {
-                String command = "data merge block " + target.getX() + " " + target.getY() + " "
-                        + target.getZ() + " " + savedData;
-                client.getConnection().sendCommand(command);
-                status = "블록 엔티티 데이터 복원 명령을 전송했습니다. 서버 권한이 없으면 거부됩니다.";
-            } else {
-                notice = "블록 엔티티 데이터 복원에는 월드 명령어 권한이 필요합니다.";
-                noticeTicks = 100;
-                status = "연결된 서버가 없어 블록 엔티티 데이터를 복원하지 못했습니다.";
-            }
-        }
+        // Defer inventory mutation and useItemOn until END_CLIENT_TICK.
+        // This avoids calling the interaction manager recursively from Fabric's click callback.
+        pendingHotbarSlot = hotbarSlot;
+        pendingPlacementTarget = hit.target();
+        pendingBlockEntityData = hit.cell().blockEntityData();
+        notice = "필요한 블록 선택 및 설치를 시도합니다.";
+        noticeColor = 0xFFFFDD55;
+        noticeTicks = 80;
+        status = "핫바 선택과 설치는 다음 게임 틱에서 처리합니다.";
         return InteractionResult.CONSUME;
     }
 
