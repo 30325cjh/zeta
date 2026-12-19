@@ -397,7 +397,7 @@ public final class HologramClient implements ClientModInitializer {
                         BakedQuad.MaterialInfo info = quad.materialInfo();
                         BakedQuad.MaterialInfo translucentInfo = new BakedQuad.MaterialInfo(
                                 info.sprite(), ChunkSectionLayer.TRANSLUCENT, info.itemRenderType(),
-                                0, info.hasShade(), info.lightEmission());
+                                0, true, info.lightEmission());
                         translucentQuads.add(new BakedQuad(
                                 quad.position0(), quad.position1(), quad.position2(), quad.position3(),
                                 quad.packedUV0(), quad.packedUV1(), quad.packedUV2(), quad.packedUV3(),
