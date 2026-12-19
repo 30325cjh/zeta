@@ -30,17 +30,17 @@ public final class HologramItemListScreen extends Screen {
         int y = this.height - 31;
         int center = this.width / 2;
 
-        addRenderableWidget(Button.builder(Component.literal("정렬: " + (quantitySort ? "수량순" : "이름순")), b -> {
+        addRenderableWidget(Button.builder(Component.literal("정렬 전환"), b -> {
             quantitySort = !quantitySort;
             refreshRows();
             page = 0;
-            clearAndInit();
+            
         }).bounds(center - 155, y, 90, 20).build());
 
         addRenderableWidget(Button.builder(Component.literal("새로고침"), b -> {
             refreshRows();
             page = Math.min(page, maxPage());
-            clearAndInit();
+            
         }).bounds(center - 60, y, 70, 20).build());
 
         addRenderableWidget(Button.builder(Component.literal("이전"), b ->
