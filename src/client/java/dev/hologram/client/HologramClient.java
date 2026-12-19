@@ -73,6 +73,8 @@ public final class HologramClient implements ClientModInitializer {
     private static KeyMapping rotateLeft;
     private static KeyMapping rotateRight;
     private static KeyMapping autoStopKey;
+    private static KeyMapping[] layerKeys;
+    private static KeyMapping showAllLayersKey;
 
     private static boolean selectionMode;
     private static boolean hologramEnabled;
@@ -86,6 +88,8 @@ public final class HologramClient implements ClientModInitializer {
     private static int originY;
     private static int originZ;
     private static int rotation;
+    // -1 shows every floor; 0..8 show one floor from the blueprint's lowest Y upward.
+    private static int selectedLayer = -1;
     private static int noticeTicks;
     private static String notice = "";
     private static String status = "준비됨";
@@ -128,6 +132,16 @@ public final class HologramClient implements ClientModInitializer {
         rotateLeft = registerKey("key.hologram.rotate_left", InputConstants.KEY_COMMA);
         rotateRight = registerKey("key.hologram.rotate_right", InputConstants.KEY_PERIOD);
         autoStopKey = registerKey("key.hologram.auto_stop", InputConstants.KEY_F6);
+        int[] numberKeys = {
+                InputConstants.KEY_1, InputConstants.KEY_2, InputConstants.KEY_3,
+                InputConstants.KEY_4, InputConstants.KEY_5, InputConstants.KEY_6,
+                InputConstants.KEY_7, InputConstants.KEY_8, InputConstants.KEY_9
+        };
+        layerKeys = new KeyMapping[numberKeys.length];
+        for (int i = 0; i < numberKeys.length; i++) {
+            layerKeys[i] = registerKey("key.hologram.layer_" + (i + 1), numberKeys[i]);
+        }
+        showAllLayersKey = registerKey("key.hologram.layer_all", InputConstants.KEY_0);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openMenu.consumeClick()) {
@@ -195,6 +209,24 @@ public final class HologramClient implements ClientModInitializer {
 
             if (hologramEnabled) {
                 boolean shift = client.options.keyShift.isDown();
+                if (shift) {
+                    for (int i = 0; i < layerKeys.length; i++) {
+                        if (layerKeys[i].consumeClick()) {
+                            selectFloor(i);
+                        }
+                    }
+                    if (showAllLayersKey.consumeClick()) {
+                        selectedLayer = -1;
+                        status = "전체 층을 표시합니다.";
+                        notice = status;
+                        noticeColor = 0xFF80D8FF;
+                        noticeTicks = 70;
+                    }
+                } else {
+                    // Drain the custom mappings when pressed without Shift, leaving vanilla hotbar use intact.
+                    for (KeyMapping layerKey : layerKeys) layerKey.consumeClick();
+                    showAllLayersKey.consumeClick();
+                }
                 if (moveLeft.consumeClick()) {
                     if (shift) rotation = (rotation + 3) & 3;
                     else originX--;
@@ -297,6 +329,14 @@ public final class HologramClient implements ClientModInitializer {
                                     centerX, bottomY - 91, 0xFF4C83FF);
                         }
                     }
+                    if (hologramEnabled) {
+                        int totalLayers = blueprint == null ? 0 : blueprint.height;
+                        String floorText = selectedLayer < 0
+                                ? "층 보기: 전체 (" + totalLayers + "층) · Shift+1~9: 층 선택 · Shift+0: 전체"
+                                : "층 보기: " + (selectedLayer + 1) + " / " + totalLayers + "층";
+                        graphics.centeredText(client.font, Component.literal(floorText),
+                                centerX, bottomY - 122, 0xFF80D8FF);
+                    }
                     if (autoBuildActive) {
                         graphics.centeredText(client.font,
                                 Component.literal("자동설치 " + Math.min(autoBuildIndex + 1, autoBuildTasks.size())
@@ -319,6 +359,7 @@ public final class HologramClient implements ClientModInitializer {
             Map<BlockPos, BlockState> expectedStates = expectedGhostStates();
             int rendered = 0;
             for (GhostCell cell : ghostCells) {
+                if (!isVisibleLayer(cell)) continue;
                 BlockPos target = transformedPos(cell);
                 BlockState expected = transformedState(cell);
                 if (expected.isAir() || expected.getRenderShape() != RenderShape.MODEL) continue;
@@ -364,10 +405,31 @@ public final class HologramClient implements ClientModInitializer {
     private static Map<BlockPos, BlockState> expectedGhostStates() {
         Map<BlockPos, BlockState> states = new HashMap<>();
         for (GhostCell cell : ghostCells) {
+            if (!isVisibleLayer(cell)) continue;
             BlockState state = transformedState(cell);
             if (!state.isAir()) states.put(transformedPos(cell), state);
         }
         return states;
+    }
+
+    private static boolean isVisibleLayer(GhostCell cell) {
+        return selectedLayer < 0 || cell.y() == selectedLayer;
+    }
+
+    private static void selectFloor(int zeroBasedLayer) {
+        if (blueprint == null || blueprint.height <= zeroBasedLayer) {
+            int totalLayers = blueprint == null ? 0 : blueprint.height;
+            notice = "설계도에는 " + (zeroBasedLayer + 1) + "층이 없습니다. (총 " + totalLayers + "층)";
+            noticeColor = 0xFFFFAA55;
+            noticeTicks = 80;
+            status = notice;
+            return;
+        }
+        selectedLayer = zeroBasedLayer;
+        notice = "홀로그램 " + (zeroBasedLayer + 1) + "층 표시 중";
+        noticeColor = 0xFF80D8FF;
+        noticeTicks = 70;
+        status = notice;
     }
 
     private static boolean isSharedFullFace(Minecraft client, BlockPos pos, BlockState state,
@@ -547,6 +609,7 @@ public final class HologramClient implements ClientModInitializer {
         }
         hologramEnabled = !hologramEnabled;
         previewMode = false;
+        selectedLayer = -1;
         if (hologramEnabled) anchorInFrontOfPlayer();
         status = hologramEnabled ? "홀로그램 표시 중" : "홀로그램 숨김";
     }
@@ -729,7 +792,7 @@ public final class HologramClient implements ClientModInitializer {
         GhostHit nearest = null;
         double nearestDistance = Double.MAX_VALUE;
         for (GhostCell cell : ghostCells) {
-            if (cell.state().isAir()) continue;
+            if (!isVisibleLayer(cell) || cell.state().isAir()) continue;
             BlockPos pos = transformedPos(cell);
             Optional<Vec3> hit = new AABB(pos.getX(), pos.getY(), pos.getZ(),
                     pos.getX() + 1.0, pos.getY() + 1.0, pos.getZ() + 1.0).clip(start, end);
