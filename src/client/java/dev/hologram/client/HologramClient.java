@@ -61,7 +61,6 @@ import java.util.Set;
 
 public final class HologramClient implements ClientModInitializer {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final int MAX_CELLS = 250000;
     private static final int MAX_GHOSTS_RENDERED = 10000;
 
     private static KeyMapping openMenu;
@@ -694,12 +693,6 @@ public final class HologramClient implements ClientModInitializer {
         int maxX = Math.max(firstCorner.getX(), secondCorner.getX());
         int maxY = Math.max(firstCorner.getY(), secondCorner.getY());
         int maxZ = Math.max(firstCorner.getZ(), secondCorner.getZ());
-        long volume = (long) (maxX - minX + 1) * (maxY - minY + 1) * (maxZ - minZ + 1);
-        if (volume > MAX_CELLS) {
-            status = "영역이 너무 큽니다. 최대 " + MAX_CELLS + "칸까지 저장할 수 있습니다.";
-            return;
-        }
-
         BlueprintData data = new BlueprintData();
         data.dimension = client.level.dimension().identifier().toString();
         data.sourceX = minX;
@@ -708,13 +701,15 @@ public final class HologramClient implements ClientModInitializer {
         data.width = maxX - minX + 1;
         data.height = maxY - minY + 1;
         data.depth = maxZ - minZ + 1;
-        data.cells = new ArrayList<>((int) volume);
+        data.cells = new ArrayList<>();
 
         for (int y = minY; y <= maxY; y++) {
             for (int z = minZ; z <= maxZ; z++) {
                 for (int x = minX; x <= maxX; x++) {
                     BlockPos worldPos = new BlockPos(x, y, z);
                     BlockState state = client.level.getBlockState(worldPos);
+                    // Air is implicit in a blueprint. Omitting it keeps large sparse builds compact.
+                    if (state.isAir()) continue;
                     BlockEntity blockEntity = client.level.getBlockEntity(worldPos);
                     String blockEntityData = blockEntity == null ? null
                             : blockEntity.saveWithFullMetadata(client.level.registryAccess()).toString();
@@ -733,7 +728,7 @@ public final class HologramClient implements ClientModInitializer {
         saveBlueprint(client);
         firstCorner = null;
         secondCorner = null;
-        status = "영역 저장 완료: " + data.width + "×" + data.height + "×" + data.depth + " (공기 포함)";
+        status = "영역 저장 완료: " + data.width + "×" + data.height + "×" + data.depth + " · 실제 블록 " + data.cells.size() + "개";
     }
 
     private static void anchorInFrontOfPlayer() {
@@ -1243,7 +1238,9 @@ public final class HologramClient implements ClientModInitializer {
         try {
             Path path = blueprintPath(client);
             Files.createDirectories(path.getParent());
-            Files.writeString(path, GSON.toJson(blueprint));
+            try (var writer = Files.newBufferedWriter(path)) {
+                GSON.toJson(blueprint, writer);
+            }
         } catch (IOException exception) {
             status = "설계도 저장 실패: " + exception.getMessage();
         }
@@ -1253,7 +1250,9 @@ public final class HologramClient implements ClientModInitializer {
         Path path = blueprintPath(client);
         if (!Files.exists(path)) return;
         try {
-            blueprint = GSON.fromJson(Files.readString(path), BlueprintData.class);
+            try (var reader = Files.newBufferedReader(path)) {
+                blueprint = GSON.fromJson(reader, BlueprintData.class);
+            }
             if (blueprint != null && client.level != null) rebuildGhostCache(client);
             status = hasBlueprint() ? "저장된 설계도 불러옴" : "저장된 설계도가 비어 있습니다.";
         } catch (Exception exception) {
@@ -1315,7 +1314,9 @@ public final class HologramClient implements ClientModInitializer {
             Path path = namedBlueprintPath(client, name);
             Files.createDirectories(path.getParent());
             blueprint.name = name;
-            Files.writeString(path, GSON.toJson(blueprint));
+            try (var writer = Files.newBufferedWriter(path)) {
+                GSON.toJson(blueprint, writer);
+            }
             status = "'" + name + "' 홀로그램을 저장했습니다.";
             notice = status;
             noticeColor = 0xFF80D8FF;
@@ -1333,10 +1334,12 @@ public final class HologramClient implements ClientModInitializer {
             return false;
         }
         try {
-            BlueprintData loaded = GSON.fromJson(Files.readString(path), BlueprintData.class);
-            if (loaded == null || loaded.cells == null || loaded.cells.isEmpty()
-                    || loaded.cells.size() > MAX_CELLS) {
-                status = "홀로그램 파일이 비어 있거나 너무 큽니다.";
+            BlueprintData loaded;
+            try (var reader = Files.newBufferedReader(path)) {
+                loaded = GSON.fromJson(reader, BlueprintData.class);
+            }
+            if (loaded == null || loaded.cells == null || loaded.cells.isEmpty()) {
+                status = "홀로그램 파일이 비어 있습니다.";
                 return false;
             }
             // A named load replaces the active blueprint instead of stacking with it.
