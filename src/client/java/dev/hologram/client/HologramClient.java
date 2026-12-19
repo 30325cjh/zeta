@@ -37,6 +37,10 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.ItemContainerContents;
@@ -638,6 +642,59 @@ public final class HologramClient implements ClientModInitializer {
         counts.forEach((id, count) -> result.add(new BlockCount(id, states.get(id), count)));
         result.sort(Comparator.comparing(BlockCount::displayName, String.CASE_INSENSITIVE_ORDER));
         return result;
+    }
+
+    /** Expand required blocks through crafting recipes to their base ingredients. */
+    public static List<RawMaterialCount> getRawMaterialCounts() {
+        Minecraft client = Minecraft.getInstance();
+        if (client.level == null) return List.of();
+        List<RecipeHolder<CraftingRecipe>> recipes =
+                client.level.getRecipeManager().getAllRecipesFor(RecipeType.CRAFTING);
+        Map<Item, Long> totals = new HashMap<>();
+        for (BlockCount block : getBlockCounts()) {
+            expandRawMaterial(block.item(), block.count(), recipes, totals, new HashSet<>(), 0, client);
+        }
+        List<RawMaterialCount> result = new ArrayList<>();
+        totals.forEach((item, count) -> result.add(new RawMaterialCount(item, count)));
+        result.sort(Comparator.comparing(RawMaterialCount::displayName, String.CASE_INSENSITIVE_ORDER));
+        return result;
+    }
+
+    private static void expandRawMaterial(Item item, long amount,
+            List<RecipeHolder<CraftingRecipe>> recipes, Map<Item, Long> totals,
+            Set<Item> recursion, int depth, Minecraft client) {
+        if (amount <= 0) return;
+        if (depth >= 16 || !recursion.add(item)) {
+            totals.merge(item, amount, Long::sum);
+            return;
+        }
+        RecipeHolder<CraftingRecipe> matching = null;
+        ItemStack resultStack = ItemStack.EMPTY;
+        for (RecipeHolder<CraftingRecipe> holder : recipes) {
+            ItemStack output = holder.value().getResultItem(client.level.registryAccess());
+            if (!output.isEmpty() && output.is(item)) {
+                matching = holder;
+                resultStack = output;
+                break;
+            }
+        }
+        if (matching == null || resultStack.getCount() <= 0) {
+            totals.merge(item, amount, Long::sum);
+            recursion.remove(item);
+            return;
+        }
+        long crafts = (amount + resultStack.getCount() - 1L) / resultStack.getCount();
+        boolean expanded = false;
+        for (Ingredient ingredient : matching.value().getIngredients()) {
+            ItemStack[] choices = ingredient.getItems();
+            if (choices.length == 0) continue;
+            ItemStack choice = choices[0];
+            if (choice.isEmpty()) continue;
+            expandRawMaterial(choice.getItem(), crafts, recipes, totals, recursion, depth + 1, client);
+            expanded = true;
+        }
+        if (!expanded) totals.merge(item, amount, Long::sum);
+        recursion.remove(item);
     }
 
     public static int getAvailableCount(Item item) {
@@ -1375,6 +1432,12 @@ public final class HologramClient implements ClientModInitializer {
 
     private static String pos(BlockPos pos) {
         return pos.getX() + ", " + pos.getY() + ", " + pos.getZ();
+    }
+
+    public record RawMaterialCount(Item item, long count) {
+        public String displayName() { return item.getDefaultInstance().getHoverName().getString(); }
+        public int maxStackSize() { return Math.max(1, item.getDefaultInstance().getMaxStackSize()); }
+        public long stackCount() { return (count + maxStackSize() - 1L) / maxStackSize(); }
     }
 
     public record BlockCount(String id, BlockState state, int count) {
