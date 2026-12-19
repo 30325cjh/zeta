@@ -16,6 +16,9 @@ import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.sprite.Material;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
@@ -47,6 +50,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -312,60 +316,202 @@ public final class HologramClient implements ClientModInitializer {
                     (FabricOrderedSubmitNodeCollector) context.submitNodeCollector();
             var poseStack = context.poseStack();
             Vec3 camera = client.gameRenderer.mainCamera().position();
+            Map<BlockPos, BlockState> expectedStates = expectedGhostStates();
             int rendered = 0;
             for (GhostCell cell : ghostCells) {
                 BlockPos target = transformedPos(cell);
                 BlockState expected = transformedState(cell);
                 if (expected.isAir() || expected.getRenderShape() != RenderShape.MODEL) continue;
-                List<BlockStateModelPart> parts = new ArrayList<>();
+                List<BlockStateModelPart> rawParts = new ArrayList<>();
                 client.getModelManager().getBlockStateModelSet().get(expected)
-                        .collectParts(RandomSource.create(expected.getSeed(target)), parts);
-                if (!parts.isEmpty()) {
-                    boolean matches = client.level.getBlockState(target).equals(expected);
-                    int outline = matches ? 0xFF26C6FF : 0xFFFF4545;
+                        .collectParts(RandomSource.create(expected.getSeed(target)), rawParts);
+                if (!rawParts.isEmpty()) {
+                    List<BlockStateModelPart> parts = makeTranslucentAndCullInternalFaces(
+                            rawParts, expected, target, expectedStates, client);
                     poseStack.pushPose();
                     poseStack.translate(target.getX() - camera.x, target.getY() - camera.y,
                             target.getZ() - camera.z);
                     collector.submitBlockModel(poseStack,
                             ChunkSectionLayerHelper::getMovingBlockRenderType,
-                            true, parts, null, new int[0], 0x00F000F0, 0, outline);
+                            true, parts, null, new int[]{0x55FFFFFF}, 0x00F000F0, 0, 0x00000000);
                     poseStack.popPose();
                 }
                 if (++rendered >= MAX_GHOSTS_RENDERED) break;
             }
         });
 
-        // Air cells and non-model blocks stay visible as lightweight boxes.
+        // Draw only exposed faces and merged outer edges. Air placeholders are deliberately omitted.
         LevelRenderEvents.BEFORE_GIZMOS.register(context -> {
             Minecraft client = Minecraft.getInstance();
             if (client.level == null) return;
             if (selectionMode && firstCorner != null) {
                 Gizmos.cuboid(new AABB(firstCorner.getX(), firstCorner.getY(), firstCorner.getZ(),
                         firstCorner.getX() + 1.0, firstCorner.getY() + 1.0, firstCorner.getZ() + 1.0),
-                        new GizmoStyle(0xFF38FF70, 2.0F, 0x5538FF70)).setAlwaysOnTop();
+                        new GizmoStyle(0xFF38FF70, 1.5F, 0x1838FF70)).setAlwaysOnTop();
             }
             if (selectionMode && secondCorner != null) {
                 Gizmos.cuboid(new AABB(secondCorner.getX(), secondCorner.getY(), secondCorner.getZ(),
                         secondCorner.getX() + 1.0, secondCorner.getY() + 1.0, secondCorner.getZ() + 1.0),
-                        new GizmoStyle(0xFF153FBD, 2.5F, 0x88305ACB)).setAlwaysOnTop();
+                        new GizmoStyle(0xFF153FBD, 1.5F, 0x182F5ACB)).setAlwaysOnTop();
             }
             if (!hologramEnabled || ghostCells.isEmpty()) return;
-            int rendered = 0;
-            for (GhostCell cell : ghostCells) {
-                if (!cell.state().isAir() && cell.state().getRenderShape() == RenderShape.MODEL) continue;
-                BlockPos target = transformedPos(cell);
-                BlockState expected = transformedState(cell);
-                boolean matches = client.level.getBlockState(target).equals(expected);
-                int edge = matches ? 0xFF26C6FF : 0xFFFF4545;
-                int fill = matches ? 0x1426C6FF : 0x44FF4545;
-                Gizmos.cuboid(new AABB(target.getX(), target.getY(), target.getZ(),
-                        target.getX() + 1.0, target.getY() + 1.0, target.getZ() + 1.0),
-                        new GizmoStyle(edge, 1.5F, fill)).setAlwaysOnTop();
-                if (++rendered >= MAX_GHOSTS_RENDERED) break;
-            }
+            drawExposedHologramFacesAndEdges(client, expectedGhostStates());
         });
 
         loadBlueprint(Minecraft.getInstance());
+    }
+
+    private static Map<BlockPos, BlockState> expectedGhostStates() {
+        Map<BlockPos, BlockState> states = new HashMap<>();
+        for (GhostCell cell : ghostCells) {
+            BlockState state = transformedState(cell);
+            if (!state.isAir()) states.put(transformedPos(cell), state);
+        }
+        return states;
+    }
+
+    private static boolean isSharedFullFace(Minecraft client, BlockPos pos, BlockState state,
+                                            Direction face, Map<BlockPos, BlockState> expectedStates) {
+        BlockPos neighborPos = pos.relative(face);
+        BlockState neighbor = expectedStates.get(neighborPos);
+        return neighbor != null
+                && state.isFaceSturdy(client.level, pos, face)
+                && neighbor.isFaceSturdy(client.level, neighborPos, face.getOpposite());
+    }
+
+    private static List<BlockStateModelPart> makeTranslucentAndCullInternalFaces(
+            List<BlockStateModelPart> sourceParts, BlockState state, BlockPos pos,
+            Map<BlockPos, BlockState> expectedStates, Minecraft client) {
+        List<BlockStateModelPart> result = new ArrayList<>(sourceParts.size());
+        for (BlockStateModelPart source : sourceParts) {
+            result.add(new BlockStateModelPart() {
+                @Override
+                public List<BakedQuad> getQuads(Direction face) {
+                    if (face != null && isSharedFullFace(client, pos, state, face, expectedStates)) {
+                        return List.of();
+                    }
+                    List<BakedQuad> sourceQuads = source.getQuads(face);
+                    if (sourceQuads.isEmpty()) return sourceQuads;
+                    List<BakedQuad> translucentQuads = new ArrayList<>(sourceQuads.size());
+                    for (BakedQuad quad : sourceQuads) {
+                        BakedQuad.MaterialInfo info = quad.materialInfo();
+                        BakedQuad.MaterialInfo translucentInfo = new BakedQuad.MaterialInfo(
+                                info.sprite(), ChunkSectionLayer.TRANSLUCENT, info.itemRenderType(),
+                                0, info.shade(), info.lightEmission());
+                        translucentQuads.add(new BakedQuad(
+                                quad.position0(), quad.position1(), quad.position2(), quad.position3(),
+                                quad.packedUV0(), quad.packedUV1(), quad.packedUV2(), quad.packedUV3(),
+                                quad.direction(), translucentInfo));
+                    }
+                    return translucentQuads;
+                }
+
+                @Override
+                public boolean useAmbientOcclusion() {
+                    return false;
+                }
+
+                @Override
+                public Material.Baked particleMaterial() {
+                    return source.particleMaterial();
+                }
+
+                @Override
+                public int materialFlags() {
+                    return source.materialFlags() | BakedQuad.FLAG_TRANSLUCENT;
+                }
+            });
+        }
+        return result;
+    }
+
+    private record HologramEdge(BlockPos start, int axis) {}
+
+    private static HologramEdge edgeKey(Vec3 a, Vec3 b) {
+        int ax = (int) Math.round(a.x);
+        int ay = (int) Math.round(a.y);
+        int az = (int) Math.round(a.z);
+        int bx = (int) Math.round(b.x);
+        int by = (int) Math.round(b.y);
+        int bz = (int) Math.round(b.z);
+        int axis = ax != bx ? 0 : ay != by ? 1 : 2;
+        return new HologramEdge(new BlockPos(Math.min(ax, bx), Math.min(ay, by), Math.min(az, bz)), axis);
+    }
+
+    private static Vec3 edgeStart(HologramEdge edge) {
+        return new Vec3(edge.start().getX(), edge.start().getY(), edge.start().getZ());
+    }
+
+    private static Vec3 edgeEnd(HologramEdge edge) {
+        Vec3 start = edgeStart(edge);
+        return switch (edge.axis()) {
+            case 0 -> start.add(1.0, 0.0, 0.0);
+            case 1 -> start.add(0.0, 1.0, 0.0);
+            default -> start.add(0.0, 0.0, 1.0);
+        };
+    }
+
+    private static void addFaceEdges(Map<HologramEdge, EnumSet<Direction>> edgeFaces,
+                                     Map<HologramEdge, Integer> edgeColors,
+                                     Vec3[] corners, Direction face, int color) {
+        for (int i = 0; i < 4; i++) {
+            Vec3 a = corners[i];
+            Vec3 b = corners[(i + 1) & 3];
+            HologramEdge edge = edgeKey(a, b);
+            edgeFaces.computeIfAbsent(edge, ignored -> EnumSet.noneOf(Direction.class)).add(face);
+            if (color == 0xFFFF5555) edgeColors.put(edge, color);
+            else edgeColors.putIfAbsent(edge, color);
+        }
+    }
+
+    private static Vec3[] faceCorners(BlockPos pos, Direction face) {
+        double x = pos.getX();
+        double y = pos.getY();
+        double z = pos.getZ();
+        return switch (face) {
+            case DOWN -> new Vec3[]{new Vec3(x,y,z), new Vec3(x+1,y,z),
+                    new Vec3(x+1,y,z+1), new Vec3(x,y,z+1)};
+            case UP -> new Vec3[]{new Vec3(x,y+1,z), new Vec3(x+1,y+1,z),
+                    new Vec3(x+1,y+1,z+1), new Vec3(x,y+1,z+1)};
+            case NORTH -> new Vec3[]{new Vec3(x,y,z), new Vec3(x+1,y,z),
+                    new Vec3(x+1,y+1,z), new Vec3(x,y+1,z)};
+            case SOUTH -> new Vec3[]{new Vec3(x,y,z+1), new Vec3(x+1,y,z+1),
+                    new Vec3(x+1,y+1,z+1), new Vec3(x,y+1,z+1)};
+            case WEST -> new Vec3[]{new Vec3(x,y,z), new Vec3(x,y,z+1),
+                    new Vec3(x,y+1,z+1), new Vec3(x,y+1,z)};
+            case EAST -> new Vec3[]{new Vec3(x+1,y,z), new Vec3(x+1,y,z+1),
+                    new Vec3(x+1,y+1,z+1), new Vec3(x+1,y+1,z)};
+        };
+    }
+
+    private static void drawExposedHologramFacesAndEdges(Minecraft client,
+                                                          Map<BlockPos, BlockState> expectedStates) {
+        Map<HologramEdge, EnumSet<Direction>> edgeFaces = new HashMap<>();
+        Map<HologramEdge, Integer> edgeColors = new HashMap<>();
+        for (Map.Entry<BlockPos, BlockState> entry : expectedStates.entrySet()) {
+            BlockPos pos = entry.getKey();
+            BlockState state = entry.getValue();
+            boolean matches = client.level.getBlockState(pos).equals(state);
+            int lineColor = matches ? 0xBB26C6FF : 0xFFFF5555;
+            int fillColor = matches ? 0x0B26C6FF : 0x0EFF4545;
+            for (Direction face : Direction.values()) {
+                if (isSharedFullFace(client, pos, state, face, expectedStates)) continue;
+                Vec3[] corners = faceCorners(pos, face);
+                if (state.getRenderShape() != RenderShape.MODEL) {
+                    Gizmos.rect(new Vec3(pos.getX(), pos.getY(), pos.getZ()),
+                            new Vec3(pos.getX() + 1.0, pos.getY() + 1.0, pos.getZ() + 1.0),
+                            face, new GizmoStyle(0x00000000, 0.0F, fillColor)).setAlwaysOnTop();
+                }
+                addFaceEdges(edgeFaces, edgeColors, corners, face, lineColor);
+            }
+        }
+        for (Map.Entry<HologramEdge, EnumSet<Direction>> entry : edgeFaces.entrySet()) {
+            // Two coplanar face patches share a seam, not a real outside corner.
+            if (entry.getValue().size() < 2) continue;
+            HologramEdge edge = entry.getKey();
+            Gizmos.line(edgeStart(edge), edgeEnd(edge),
+                    edgeColors.getOrDefault(edge, 0xBB26C6FF), 1.25F).setAlwaysOnTop();
+        }
     }
 
     private static KeyMapping registerKey(String translation, int key) {
