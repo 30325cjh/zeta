@@ -37,6 +37,8 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
+import net.minecraft.recipe.Ingredient;
+import net.minecraft.recipe.display.SlotDisplayContexts;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.ItemContainerContents;
@@ -641,10 +643,9 @@ public final class HologramClient implements ClientModInitializer {
     }
 
     /**
-     * Estimates base materials for common vanilla building recipes.
-     * Minecraft 26.4 exposes recipe display data rather than the old ingredient API,
-     * so this deliberately handles common deterministic recipes and leaves unknown
-     * recipes as-is instead of guessing.
+     * Expands blueprint items through recipe-book recipes, recursively reaching
+     * their base ingredients. Minecraft only synchronizes recipe displays that
+     * the player has unlocked, so unknown recipes remain listed as-is.
      */
     public static List<RawMaterialCount> getRawMaterialCounts() {
         Minecraft client = Minecraft.getInstance();
@@ -659,99 +660,92 @@ public final class HologramClient implements ClientModInitializer {
         return result;
     }
 
+    private static KnownRecipe findKnownRecipe(Item target, Minecraft client) {
+        if (client.player == null || client.level == null) return null;
+        var context = SlotDisplayContexts.createParameters(client.level);
+        for (var collection : client.player.getRecipeBook().getCollections()) {
+            for (var entry : collection.getRecipes()) {
+                List<ItemStack> results;
+                try {
+                    results = entry.resultItems(context);
+                } catch (RuntimeException ignored) {
+                    continue;
+                }
+                for (ItemStack result : results) {
+                    if (result.isEmpty() || result.getItem() != target) continue;
+                    List<Ingredient> ingredients = entry.craftingRequirements().orElse(null);
+                    if (ingredients == null || ingredients.isEmpty()) continue;
+                    return new KnownRecipe(ingredients, Math.max(1, result.getCount()));
+                }
+            }
+        }
+        return null;
+    }
+
     private static void expandRawMaterial(Item item, long amount, Map<Item, Long> totals,
             Set<Item> recursion, int depth, Minecraft client) {
         if (amount <= 0) return;
-        if (depth >= 12 || !recursion.add(item)) {
+        if (depth >= 16 || !recursion.add(item)) {
             totals.merge(item, amount, Long::sum);
             return;
         }
+
+        KnownRecipe recipe = findKnownRecipe(item, client);
+        if (recipe != null) {
+            long crafts = (amount + recipe.outputCount() - 1L) / recipe.outputCount();
+            for (Ingredient ingredient : recipe.ingredients()) {
+                List<Item> choices = ingredient.items()
+                        .map(holder -> holder.value())
+                        .filter(candidate -> candidate != Items.AIR)
+                        .sorted(Comparator.comparing(candidate ->
+                                candidate.builtInRegistryHolder().key().identifier().toString()))
+                        .toList();
+                // Ingredient tags can contain alternatives. Use a stable representative
+                // rather than incorrectly counting every alternative as if all were needed.
+                if (!choices.isEmpty()) {
+                    expandRawMaterial(choices.get(0), crafts, totals, recursion, depth + 1, client);
+                }
+            }
+            recursion.remove(item);
+            return;
+        }
+
+        // Small fallback for common wood transformations when the recipe has not
+        // yet been unlocked in the client's recipe book.
         String id = item.builtInRegistryHolder().key().identifier().toString();
         String namespace = id.substring(0, id.indexOf(':') + 1);
         String path = id.substring(id.indexOf(':') + 1);
-        String plankId = null;
-        int inputPerCraft = 0;
-        int outputPerCraft = 1;
         List<RawIngredient> ingredients = new ArrayList<>();
+        int outputPerCraft = 1;
 
         if (path.endsWith("_planks")) {
             String wood = path.substring(0, path.length() - "_planks".length());
-            String source = wood.equals("crimson") || wood.equals("warped") ? wood + "_stem" : wood + "_log";
+            String source = wood.equals("crimson") || wood.equals("warped")
+                    ? wood + "_stem" : wood + "_log";
             Item raw = resolveBlockItem(namespace + source, client);
             if (raw != null && raw != Items.AIR) {
                 ingredients.add(new RawIngredient(raw, 1));
-                inputPerCraft = 1;
                 outputPerCraft = 4;
             }
         } else if (item == Items.STICK) {
             ingredients.add(new RawIngredient(Items.OAK_PLANKS, 2));
-            inputPerCraft = 2;
             outputPerCraft = 4;
-        } else {
-            String suffix = null;
-            if (path.endsWith("_stairs")) suffix = "_stairs";
-            else if (path.endsWith("_slab")) suffix = "_slab";
-            else if (path.endsWith("_door")) suffix = "_door";
-            else if (path.endsWith("_trapdoor")) suffix = "_trapdoor";
-            else if (path.endsWith("_button")) suffix = "_button";
-            else if (path.endsWith("_pressure_plate")) suffix = "_pressure_plate";
-            else if (path.endsWith("_fence_gate")) suffix = "_fence_gate";
-            else if (path.endsWith("_fence")) suffix = "_fence";
-            else if (path.endsWith("_sign")) suffix = "_sign";
-            if (suffix != null && (path.contains("oak_") || path.contains("spruce_")
-                    || path.contains("birch_") || path.contains("jungle_")
-                    || path.contains("acacia_") || path.contains("dark_oak_")
-                    || path.contains("mangrove_") || path.contains("cherry_")
-                    || path.contains("bamboo_") || path.contains("crimson_")
-                    || path.contains("warped_"))) {
-                plankId = namespace + path.substring(0, path.length() - suffix.length()) + "_planks";
-                Item planks = resolveBlockItem(plankId, client);
-                if (planks != null && planks != Items.AIR) {
-                    int plankCount = switch (suffix) {
-                        case "_stairs" -> 6;
-                        case "_slab" -> 3;
-                        case "_door" -> 6;
-                        case "_trapdoor" -> 6;
-                        case "_button" -> 1;
-                        case "_pressure_plate" -> 2;
-                        case "_fence_gate" -> 2;
-                        case "_fence" -> 4;
-                        case "_sign" -> 6;
-                        default -> 0;
-                    };
-                    int stickCount = switch (suffix) {
-                        case "_fence" -> 2;
-                        case "_fence_gate" -> 4;
-                        case "_sign" -> 1;
-                        default -> 0;
-                    };
-                    int output = switch (suffix) {
-                        case "_stairs" -> 4;
-                        case "_slab" -> 6;
-                        case "_door" -> 3;
-                        case "_trapdoor" -> 2;
-                        case "_fence" -> 3;
-                        default -> 1;
-                    };
-                    if (plankCount > 0) ingredients.add(new RawIngredient(planks, plankCount));
-                    if (stickCount > 0) ingredients.add(new RawIngredient(Items.STICK, stickCount));
-                    inputPerCraft = 1;
-                    outputPerCraft = output;
-                }
-            }
         }
 
-        if (ingredients.isEmpty() || inputPerCraft <= 0) {
+        if (ingredients.isEmpty()) {
             totals.merge(item, amount, Long::sum);
         } else {
             long crafts = (amount + outputPerCraft - 1L) / outputPerCraft;
             for (RawIngredient ingredient : ingredients) {
-                expandRawMaterial(ingredient.item(), crafts * ingredient.count(), totals,
-                        recursion, depth + 1, client);
+                expandRawMaterial(ingredient.item(), crafts * ingredient.count(),
+                        totals, recursion, depth + 1, client);
             }
         }
         recursion.remove(item);
     }
+
+    private record KnownRecipe(List<Ingredient> ingredients, int outputCount) {}
+    private record RawIngredient(Item item, int count) {}
 
     private static Item resolveBlockItem(String id, Minecraft client) {
         try {
