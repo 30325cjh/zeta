@@ -41,11 +41,6 @@ public final class HologramScreen extends Screen {
                 Minecraft.getInstance().setScreenAndShow(new HologramHelpScreen(this)))
                 .bounds(right, y + 56, 150, 22).build());
 
-        addRenderableWidget(Button.builder(Component.literal("자동 설치 시작 / 중지"), button -> {
-            HologramClient.toggleAutoBuild();
-            this.onClose();
-        }).bounds(left, y + 84, 150, 22).build());
-
         addRenderableWidget(Button.builder(Component.literal("이름 지정 저장 / 불러오기"), button ->
                 Minecraft.getInstance().setScreenAndShow(new HologramBlueprintsScreen(this)))
                 .bounds(right, y + 84, 150, 22).build());

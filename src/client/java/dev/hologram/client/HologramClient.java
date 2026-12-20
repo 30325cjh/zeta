@@ -3,6 +3,7 @@ package dev.hologram.client;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.mojang.blaze3d.platform.InputConstants;
+import org.lwjgl.glfw.GLFW;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.event.client.player.ClientHotbarScrollEvents;
@@ -116,8 +117,8 @@ public final class HologramClient implements ClientModInitializer {
         rotateRight = registerKey("key.hologram.rotate_right", InputConstants.KEY_PERIOD);
         ClientHotbarScrollEvents.ALLOW.register((inventory, currentSlot, newSlot, xOffset, yOffset) -> {
             Minecraft client = Minecraft.getInstance();
-            if (hologramEnabled && client.player != null && (InputConstants.isKeyDown(client.getWindow(), InputConstants.KEY_LALT)
-                    || InputConstants.isKeyDown(client.getWindow(), InputConstants.KEY_RALT))
+            if (hologramEnabled && client.player != null && (GLFW.glfwGetKey(client.getWindow().handle(), GLFW.GLFW_KEY_LEFT_ALT) == GLFW.GLFW_PRESS
+                    || GLFW.glfwGetKey(client.getWindow().handle(), GLFW.GLFW_KEY_RIGHT_ALT) == GLFW.GLFW_PRESS)
                     && yOffset != 0.0) {
                 int steps = Math.max(1, Math.min(10, (int) Math.ceil(Math.abs(yOffset))));
                 scrollFloor(yOffset > 0.0 ? 1 : -1, steps);
