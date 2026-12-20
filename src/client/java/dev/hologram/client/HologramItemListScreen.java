@@ -75,7 +75,7 @@ public final class HologramItemListScreen extends Screen {
         });
     }
 
-    private boolean matchesCollectionFilter(net.minecraft.world.item.Item item, int needed) {
+    private boolean matchesCollectionFilter(net.minecraft.world.item.Item item, long needed) {
         int available = HologramClient.getAvailableCount(item);
         return switch (collectionFilter) {
             case 1 -> available < needed;
