@@ -116,8 +116,8 @@ public final class HologramClient implements ClientModInitializer {
         rotateRight = registerKey("key.hologram.rotate_right", InputConstants.KEY_PERIOD);
         ClientHotbarScrollEvents.ALLOW.register((inventory, currentSlot, newSlot, xOffset, yOffset) -> {
             Minecraft client = Minecraft.getInstance();
-            if (hologramEnabled && client.player != null && (InputConstants.isKeyDown(client.getWindow().handle(), InputConstants.KEY_LALT)
-                    || InputConstants.isKeyDown(client.getWindow().handle(), InputConstants.KEY_RALT))
+            if (hologramEnabled && client.player != null && (InputConstants.isKeyDown(InputConstants.KEY_LALT)
+                    || InputConstants.isKeyDown(InputConstants.KEY_RALT))
                     && yOffset != 0.0) {
                 int steps = Math.max(1, Math.min(10, (int) Math.ceil(Math.abs(yOffset))));
                 scrollFloor(yOffset > 0.0 ? 1 : -1, steps);
