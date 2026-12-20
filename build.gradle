@@ -39,6 +39,8 @@ java {
 tasks.withType(JavaCompile).configureEach {
     options.release = 25
     options.encoding = 'UTF-8'
+    // Avoid Gradle's incremental javac constant-collection crash on JDK 25.
+    options.incremental = false
 }
 
 processResources {
